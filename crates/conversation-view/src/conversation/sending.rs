@@ -3,6 +3,7 @@
 //! the queue, with the thread working, until the server's copy takes its place.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::{Context, Image};
@@ -25,7 +26,7 @@ pub struct Shown {
     /// The agent of the run under way by its name, while it does not answer.
     pub silence: Option<Silence>,
     /// The requests whose answers are on their way.
-    pub responding: HashSet<RuntimeRequestId>,
+    pub responding: Rc<HashSet<RuntimeRequestId>>,
     /// The run whose queued message the composer holds to edit.
     pub editing: Option<RunId>,
     /// Whether a question holds the composer, so that no message is edited there.

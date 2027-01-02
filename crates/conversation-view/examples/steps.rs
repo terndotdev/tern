@@ -9,16 +9,16 @@
 //! here, and a retry spins until the window closes, as no run starts.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use gpui_kit::component::{ActiveTheme as _, Theme, v_flex};
 use gpui_kit::*;
 use tern_conversation::mcp::NoticeState;
-use tern_conversation_view::images::{ImageHost, Images, SentImages};
-use tern_conversation_view::steps::{self, Group, Need};
+use tern_conversation_view::conversation::Ask;
+use tern_conversation_view::rows::{RowAsk, RowContext};
+use tern_conversation_view::steps::{self, Group, Step};
 use tern_conversation_view::{Uses, testing};
-use tern_protocol::ids::RunId;
-use tern_protocol::mcp::McpSignInStartInput;
-use tern_ui::text;
+use tern_ui::{Sends, text};
 
 /// The notices hidden, by server, as the app's settings keep them.
 #[derive(Default)]
@@ -34,84 +34,68 @@ static USES: Uses = Uses {
     ..testing::USES
 };
 
-/// The window's content: the groups, and the steps open to their detail.
+/// The window's content: the groups, and what they are drawn with.
 struct Example {
     groups: Vec<Group>,
-    expanded: HashSet<SharedString>,
-    images: Images,
+    context: RowContext,
 }
 
 impl Example {
-    fn new() -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let asks = Sends::new(
+            cx.weak_entity(),
+            window.window_handle(),
+            |ask| ask,
+            Self::take,
+        );
         Self {
             groups: testing::groups(),
-            expanded: testing::expanded(),
-            images: Images::alone(SentImages::default()),
+            context: RowContext {
+                uses: &USES,
+                expanded: Rc::new(testing::expanded()),
+                ..testing::row_context(asks)
+            },
         }
     }
-}
 
-impl ImageHost for Example {
-    fn images(&self) -> &Images {
-        &self.images
-    }
-}
-
-impl steps::Host for Example {
-    fn toggle_step(&mut self, step: SharedString, _: Need, _: usize, cx: &mut Context<Self>) {
-        // There is no server to fetch from or follow: the detail is all
-        // there is.
-        if !self.expanded.remove(&step) {
-            self.expanded.insert(step);
-        }
-        cx.notify();
-    }
-
-    fn toggle_group(&mut self, group: SharedString, cx: &mut Context<Self>) {
-        for shown in &mut self.groups {
-            if shown.id == group {
-                shown.open = !shown.open;
+    fn take(&mut self, ask: RowAsk, _: &mut Window, cx: &mut Context<Self>) {
+        match ask {
+            // There is no server to fetch from or follow: the detail is all
+            // there is.
+            RowAsk::Toggle { id, .. } => {
+                let expanded = Rc::make_mut(&mut self.context.expanded);
+                if !expanded.remove(&id) {
+                    expanded.insert(id);
+                }
             }
-        }
-        cx.notify();
-    }
-
-    fn retry_restarted_run(&mut self, run: RunId, cx: &mut Context<Self>) {
-        for group in &mut self.groups {
-            let mut changed = group.steps.to_vec();
-            for step in &mut changed {
+            RowAsk::ToggleGroup(group) => {
+                for shown in self.groups.iter_mut().filter(|shown| shown.id == group) {
+                    shown.open = !shown.open;
+                }
+            }
+            RowAsk::Retry(run) => self.change_steps(|step| {
                 if let Some(retry) = step.retry.as_mut().filter(|retry| retry.run == run) {
                     retry.pending = true;
                 }
-            }
-            group.steps = changed.into();
-        }
-        cx.notify();
-    }
-
-    fn sign_in(&mut self, target: McpSignInStartInput, _: Option<String>, cx: &mut Context<Self>) {
-        for group in &mut self.groups {
-            let mut changed = group.steps.to_vec();
-            for step in &mut changed {
-                if let Some(sign_in) = step
-                    .sign_in
-                    .as_mut()
-                    .filter(|sign_in| sign_in.target == target)
-                {
+            }),
+            RowAsk::Window(Ask::McpSignIn(target, _)) => self.change_steps(|step| {
+                let sign_in = step.sign_in.as_mut();
+                if let Some(sign_in) = sign_in.filter(|sign_in| sign_in.target == target) {
                     sign_in.state = NoticeState::SignedIn;
                 }
-            }
-            group.steps = changed.into();
+            }),
+            RowAsk::Window(ask) => testing::tell(&ask),
+            _ => {}
         }
         cx.notify();
     }
 
-    fn folder(&self) -> Option<SharedString> {
-        None
-    }
-
-    fn change_project_folder(&mut self, _: &mut Context<Self>) {
-        println!("Change the project's folder");
+    fn change_steps(&mut self, change: impl Fn(&mut Step)) {
+        for group in &mut self.groups {
+            let mut changed = group.steps.to_vec();
+            changed.iter_mut().for_each(&change);
+            group.steps = changed.into();
+        }
     }
 }
 
@@ -140,11 +124,8 @@ impl Render for Example {
             }
         }
         self.groups.retain(|group| !group.steps.is_empty());
-        let view = cx.weak_entity();
-        let rows = self.groups.iter().enumerate().map(|(row, group)| {
-            let text_size = testing::LOOK.text_size;
-            steps::render_group(row, group, &self.expanded, text_size, &view, &USES, cx)
-        });
+        let rows = self.groups.iter().enumerate();
+        let rows = rows.map(|(row, group)| steps::render_group(row, group, &self.context, cx));
         v_flex()
             .id("steps")
             .size_full()
@@ -176,7 +157,7 @@ fn main() {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
                 tern_ui::surfaces::apply_backdrop(cx);
-                cx.new(|_| Example::new())
+                cx.new(|cx| Example::new(window, cx))
             })
             .unwrap_or_else(|error| {
                 eprintln!(

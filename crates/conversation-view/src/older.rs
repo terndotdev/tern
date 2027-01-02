@@ -5,22 +5,18 @@
 
 use gpui_kit::component::*;
 use gpui_kit::*;
+use tern_ui::Sends;
 use tern_ui::look::{self, Lucide, Spinner};
 
+use crate::rows::RowAsk;
 use crate::text::t;
-
-/// The view that asks the server for older rows.
-pub trait Host: Sized + 'static {
-    /// Asks for the page of rows before the oldest shown.
-    fn load_older(&mut self, cx: &mut Context<Self>);
-}
 
 /// The status of older rows: `loading` while a page is on its way, or
 /// `error`, why the last did not come. Nothing shows otherwise.
-pub fn status<V: Host>(
+pub fn status(
     loading: bool,
     error: Option<&str>,
-    view: &WeakEntity<V>,
+    asks: &Sends<RowAsk>,
     cx: &App,
 ) -> Option<AnyElement> {
     let t = t(cx);
@@ -39,7 +35,7 @@ pub fn status<V: Host>(
                     .text_color(cx.theme().danger)
                     .child((t.earlier_failed)(error)),
             )
-            .child(load_earlier_button(t.earlier_retry, view))
+            .child(load_earlier_button(t.earlier_retry, asks))
             .into_any_element()
     };
     Some(
@@ -68,12 +64,9 @@ pub fn status<V: Host>(
 /// The retry after a page failed, drawn as the conversation's other
 /// retries are, with an edge and an icon, so it reads apart from the
 /// reason beside it.
-fn load_earlier_button<V: Host>(label: &'static str, view: &WeakEntity<V>) -> AnyElement {
-    let view = view.clone();
+fn load_earlier_button(label: &'static str, asks: &Sends<RowAsk>) -> AnyElement {
+    let asks = asks.clone();
     look::row_button("load-earlier", Lucide::RotateCcw, label)
-        .on_click(move |_, _, cx| {
-            // The view outlives its rows, so the update only fails while it closes.
-            let _ = view.update(cx, |view, cx| view.load_older(cx));
-        })
+        .on_click(move |_, _, cx| asks.send(RowAsk::LoadOlder, cx))
         .into_any_element()
 }

@@ -1,20 +1,21 @@
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 
 use gpui_kit::base::text::RenderedText;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::text::TextViewState;
 use gpui_kit::{
-    AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Render, SharedString, Styled as _, TestAppContext,
-    VisualTestContext, Window, div, px,
+    AppContext as _, Bounds, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, Render, SharedString, Styled as _, TestAppContext, VisualTestContext, Window, div, px,
 };
-use tern_protocol::ids::{RunId, ThreadId};
+use tern_ui::Sends;
 
-use super::{Host, markdown};
+use super::markdown;
 use crate::find_marks::{Marks, RowMarks, marked_state};
-use crate::images::{ImageHost, Images, SentImages, ViewerItem, preload};
-use crate::rows::{Row, Texts};
-use crate::testing::DIAGRAMS;
+use crate::images::{ViewerItem, preload};
+use crate::rows::{Row, RowContext, Texts};
+use crate::testing::row_context;
 
 /// What an answer's text is drawn from.
 #[derive(Clone, Copy, Debug)]
@@ -27,38 +28,11 @@ enum From {
     Marked,
 }
 
-/// A thread that keeps an answer's text.
-struct Thread {
-    folder: SharedString,
-    kept: Option<Entity<TextViewState>>,
-    images: Images,
-}
-
 /// The window, which draws the answer.
 struct View {
-    thread: Entity<Thread>,
+    context: RowContext,
     text: SharedString,
     from: From,
-}
-
-impl ImageHost for Thread {
-    fn images(&self) -> &Images {
-        &self.images
-    }
-}
-
-impl Host for Thread {
-    fn folder(&self) -> Option<SharedString> {
-        Some(self.folder.clone())
-    }
-
-    fn kept_text(&self, _: &SharedString) -> Option<Entity<TextViewState>> {
-        self.kept.clone()
-    }
-
-    fn run_in_terminal(&mut self, _: String, _: &mut Context<Self>) {}
-
-    fn fork(&mut self, _: ThreadId, _: RunId, _: &mut Context<Self>) {}
 }
 
 impl Render for View {
@@ -85,13 +59,12 @@ impl Render for View {
             }
         });
         let foreground = cx.theme().foreground;
-        let thread = self.thread.downgrade();
         let answer = markdown(
             "answer".into(),
             self.text.clone(),
             foreground,
-            DIAGRAMS,
-            &thread,
+            false,
+            &self.context,
             marks.as_ref(),
             cx,
         );
@@ -118,12 +91,18 @@ fn window<'a>(
     );
     let (_, cx) = cx.add_window_view(|_, cx| {
         let kept = matches!(from, From::Kept);
-        let thread = cx.new(|cx| Thread {
-            folder: folder.into_owned().into(),
-            kept: kept.then(|| cx.new(|cx| TextViewState::markdown(&text, cx))),
-            images: Images::alone(SentImages::default()),
-        });
-        View { thread, text, from }
+        let kept = kept.then(|| cx.new(|cx| TextViewState::markdown(&text, cx)));
+        let kept = kept.map(|kept| ("answer".into(), (text.clone(), kept)));
+        let context = RowContext {
+            folder: Some(folder.into_owned().into()),
+            texts: Rc::new(RefCell::new(kept.into_iter().collect())),
+            ..row_context(Sends::unheard())
+        };
+        View {
+            context,
+            text,
+            from,
+        }
     });
     cx.run_until_parked();
     cx
@@ -164,21 +143,22 @@ fn an_image_right_under_its_label_starts_at_the_left_edge(cx: &mut TestAppContex
 
 /// A window that keeps the texts of rows, and draws one of them once asked.
 struct Reader {
-    thread: Entity<Thread>,
+    context: RowContext,
     texts: Texts,
     drawn: Option<SharedString>,
 }
 
 impl Render for Reader {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let thread = self.thread.downgrade();
         let color = cx.theme().foreground;
         div()
-            .child(self.texts.prepare(thread.clone()))
+            .child(self.texts.prepare(self.context.clone()))
             .children(self.drawn.clone().map(|id| {
-                let kept = self.texts.get(&id);
-                self.thread.update(cx, |thread, _| thread.kept = kept);
-                markdown(id, "".into(), color, DIAGRAMS, &thread, None, cx)
+                let context = RowContext {
+                    texts: self.texts.kept(),
+                    ..self.context.clone()
+                };
+                markdown(id, "".into(), color, false, &context, None, cx)
             }))
     }
 }
@@ -189,12 +169,11 @@ impl Render for Reader {
 #[gpui_kit::test]
 fn a_long_text_is_parsed_once_and_without_a_wait(cx: &mut TestAppContext) {
     cx.update(gpui_kit::component::init);
-    let (reader, cx) = cx.add_window_view(|_, cx| Reader {
-        thread: cx.new(|_| Thread {
-            folder: "/".into(),
-            kept: None,
-            images: Images::alone(SentImages::default()),
-        }),
+    let (reader, cx) = cx.add_window_view(|_, _| Reader {
+        context: RowContext {
+            folder: Some("/".into()),
+            ..row_context(Sends::unheard())
+        },
         texts: Texts::default(),
         drawn: None,
     });

@@ -1,9 +1,9 @@
 //! The conversation as rows: messages, plans, pages, the steps between them,
 //! what each turn changed, the approvals the provider waits on and the
 //! queue. [`build`] reads them from the conversation, [`list`] draws them,
-//! and [`relayout`] says which of them the list lays out again. The thread
-//! view keeps the conversation and what is open, and answers what the rows
-//! ask through [`Host`].
+//! and [`relayout`] says which of them the list lays out again. They are
+//! drawn from values alone: each [`Row`] and what they all share, a
+//! [`RowContext`]. What the user does in one is a [`RowAsk`].
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -18,34 +18,26 @@ use tern_protocol::ids::{RunId, RuntimeRequestId, ScheduledTaskId, ThreadId};
 use tern_protocol::thread::{ApprovalOption, RuntimeRequestKind};
 use tern_ui::scroller::{HeightAt, Scroller, ScrollerState};
 
-use crate::Uses;
 use crate::chip_text::ChipText;
 use crate::find::{Drawn, FindPaint};
 use crate::find_marks::RowMarks;
-use crate::images::{Images, SentImageRef};
+use crate::images::SentImageRef;
 use crate::steps::Group;
 use crate::{
     answers, approvals, changes, chip_text, message_menu, sent_images, steps, turns, user_messages,
 };
 
 mod build;
+mod context;
 mod images;
 mod relayout;
 mod texts;
 
 pub use build::{LiveOutput, Source, build};
+pub use context::{Kept, RowAsk, RowContext};
 pub use images::{preload_opened, unfetched};
 pub use relayout::{Relayout, relayout};
 pub use texts::Texts;
-
-/// The view the rows show in: it answers what each kind of row asks, and it
-/// draws the two rows that hold more than their own data.
-pub trait Host:
-    approvals::Host + changes::Host + chip_text::Host + message_menu::Host + steps::Host + turns::Host
-{
-    /// The queued messages after the conversation. `view` is this view.
-    fn render_queue(&self, view: &Entity<Self>, window: &Window, cx: &App) -> AnyElement;
-}
 
 /// One entry of the conversation as the list draws it. Texts are shared
 /// strings, so drawing a frame copies none, and a row that did not change is
@@ -247,23 +239,20 @@ pub const GUTTER: Rems = rems(1.5);
 /// Draws the page that the attachment of this id holds, this tall until it is measured.
 pub type DrawPage = Box<dyn Fn(&SharedString, f32, &App) -> AnyElement>;
 
+/// Draws the queue.
+pub type DrawQueue = Box<dyn Fn(&App) -> AnyElement>;
+
 /// What the list of rows draws.
 pub struct List {
     pub rows: Rc<[Row]>,
     /// The list's state, which knows how many `rows` there are.
     pub scroller: Entity<ScrollerState>,
-    /// The steps and messages opened, by their ids.
-    pub expanded: Rc<HashSet<SharedString>>,
     /// How tall each user message's text is, unfolded, by row.
     pub heights: Rc<RefCell<HashMap<SharedString, f32>>>,
-    /// The images the messages carry, as fetched.
-    pub images: Images,
-    /// The text size the user chose, in pixels.
-    pub text_size: f32,
-    /// Whether a Mermaid fence shows as its diagram before its code.
-    pub diagrams: bool,
-    pub uses: &'static Uses,
+    /// What the rows share.
+    pub context: RowContext,
     pub page: DrawPage,
+    pub queue: DrawQueue,
     /// What find marks, while it has a query.
     pub find: Option<Rc<FindPaint>>,
     /// The widest a row grows, or `None` for the whole width.
@@ -271,25 +260,21 @@ pub struct List {
 }
 
 /// The conversation's rows in a list that scrolls, each centered in its
-/// lane, with the kit's scrollbar at the edge. `view` is the view they show
-/// in.
-pub fn list<V: Host>(list: List, view: WeakEntity<V>) -> Scroller {
+/// lane, with the kit's scrollbar at the edge.
+pub fn list(list: List) -> Scroller {
     let List {
         rows,
         scroller,
-        expanded,
         heights,
-        images,
-        text_size,
-        diagrams,
-        uses,
+        context,
         page,
+        queue,
         find,
         width,
     } = list;
     let state = scroller.clone();
     let estimates = rows.clone();
-    let open = expanded.clone();
+    let open = context.expanded.clone();
     let texts = rows.clone();
     // Find marks a row, and scrolls to its selected match, as it is laid out.
     let finds = find.is_some();
@@ -309,7 +294,7 @@ pub fn list<V: Host>(list: List, view: WeakEntity<V>) -> Scroller {
             && !text.is_empty()
         {
             let lane = width.map_or(available, |max| available.min(max));
-            let h = user_messages::body_height(text, lane, uses, window, cx);
+            let h = user_messages::body_height(text, lane, context.uses, window, cx);
             heights.borrow_mut().insert(id.clone(), h);
         }
         let marks = find
@@ -317,17 +302,13 @@ pub fn list<V: Host>(list: List, view: WeakEntity<V>) -> Scroller {
             .zip(rows[index].searched())
             .and_then(|(find, drawn)| find.marks(rows[index].id(), drawn, positioning, window, cx));
         let draw = RowDraw {
-            expanded: &expanded,
             heights: &heights,
-            view: &view,
-            images: &images,
-            text_size,
-            diagrams,
-            uses,
+            context: &context,
             page: &page,
+            queue: &queue,
         };
         in_lane(
-            render_row(index, &rows[index], &draw, marks.as_ref(), window, cx),
+            render_row(index, &rows[index], &draw, marks.as_ref(), cx),
             width,
         )
         .pb(rows[index].gap(rows.get(index + 1)))
@@ -424,40 +405,28 @@ pub fn in_lane(content: impl IntoElement, width: Option<Pixels>) -> Div {
 }
 
 /// Shared state each row reads while drawing.
-struct RowDraw<'a, V> {
-    expanded: &'a HashSet<SharedString>,
+struct RowDraw<'a> {
     heights: &'a Rc<RefCell<HashMap<SharedString, f32>>>,
-    view: &'a WeakEntity<V>,
-    images: &'a Images,
-    text_size: f32,
-    diagrams: bool,
-    uses: &'static Uses,
+    context: &'a RowContext,
     page: &'a DrawPage,
+    queue: &'a DrawQueue,
 }
 
-fn render_row<V: Host>(
+fn render_row(
     index: usize,
     row: &Row,
-    draw: &RowDraw<'_, V>,
+    draw: &RowDraw<'_>,
     marks: Option<&RowMarks>,
-    window: &Window,
     cx: &App,
 ) -> AnyElement {
     let RowDraw {
-        expanded,
         heights,
-        view,
-        images,
-        text_size,
-        diagrams,
-        uses,
+        context,
         page,
+        queue,
     } = *draw;
     match row {
-        Row::Queue => view
-            .upgrade()
-            .map(|view| view.read(cx).render_queue(&view, window, cx))
-            .unwrap_or_else(|| div().into_any_element()),
+        Row::Queue => queue(cx),
         Row::Page {
             attachment, height, ..
         } => page(attachment, *height, cx),
@@ -502,29 +471,19 @@ fn render_row<V: Host>(
                         steer: *steer,
                         chips: chips.as_ref().map(|chips| {
                             Box::new(move |cx: &App| {
-                                let chips = chip_text::Chips {
-                                    id,
-                                    text: chips,
-                                    sent,
-                                    images,
-                                    marked: marks.and_then(|marks| marks.text.as_ref()),
-                                    uses,
-                                };
-                                chip_text::chip_text_view(chips, view, cx)
+                                let marked = marks.and_then(|marks| marks.text.as_ref());
+                                chip_text::chip_text_view(id, chips, sent, marked, context, cx)
                             }) as Box<dyn FnOnce(&App) -> AnyElement>
                         }),
                         images: (!sent.is_empty()).then(|| {
                             Box::new(move |has_bubble, cx: &App| {
-                                sent_images::sent_images(id, sent, images, has_bubble, cx)
+                                sent_images::sent_images(id, sent, &context.images, has_bubble, cx)
                             })
                                 as Box<dyn FnOnce(bool, &App) -> AnyElement>
                         }),
-                        text_size,
-                        uses,
                     },
-                    expanded,
                     heights,
-                    view,
+                    context,
                     marks,
                     cx,
                 ),
@@ -537,19 +496,17 @@ fn render_row<V: Host>(
                         unfinished: *unfinished,
                         time,
                         closing: *closing,
-                        diagrams,
-                        uses,
                     },
-                    view,
+                    context,
                     marks,
                     cx,
                 ),
             };
-            message_menu::with_menu(message, id, target, view)
+            message_menu::with_menu(message, id, target, &context.asks)
         }
-        Row::Plan { id, markdown: text } => answers::plan(id, text, diagrams, view, marks, cx),
-        Row::Changes(changes) => changes::card(changes, view, uses, cx),
-        Row::Work(group) => steps::render_group(index, group, expanded, text_size, view, uses, cx),
+        Row::Plan { id, markdown: text } => answers::plan(id, text, context, marks, cx),
+        Row::Changes(changes) => changes::card(changes, context, cx),
+        Row::Work(group) => steps::render_group(index, group, context, cx),
         Row::Approval {
             request,
             kind,
@@ -568,12 +525,17 @@ fn render_row<V: Host>(
             reason.as_ref(),
             options,
             *can_respond,
-            view,
+            context,
             cx,
         ),
         Row::Turn {
             key, label, open, ..
-        } => turns::turn_line(key, label, *open, view, cx),
-        Row::Working { since } => turns::working_line(since.as_ref(), view, cx),
+        } => turns::turn_line(key, label, *open, &context.asks, cx),
+        Row::Working { since } => turns::working_line(
+            since.as_ref(),
+            context.stopping,
+            context.silence.as_ref(),
+            cx,
+        ),
     }
 }

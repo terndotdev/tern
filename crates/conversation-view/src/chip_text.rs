@@ -18,17 +18,11 @@ use tern_l10n::Locale;
 use tern_protocol::command::ContextRecord;
 use tern_protocol::ids::ThreadId;
 
-use crate::images::{ImageAsk, ImageHost, Images, Items, SentImage, SentImageRef, ViewerItem};
+use crate::conversation::Ask;
+use crate::images::{ImageAsk, Items, SentImage, SentImageRef, ViewerItem};
 use crate::message_chips::{ChipLook, MessageChips, chip_link};
-use crate::{Uses, message_menu, user_messages};
-
-/// The view a message's chips show in, which opens a file that the message
-/// carries.
-pub trait Host: ImageHost + user_messages::Host {
-    /// Opens the file the message carries as `attachment`, named
-    /// `file_name`.
-    fn open_attachment(&mut self, attachment: String, file_name: String, cx: &mut Context<Self>);
-}
+use crate::rows::{RowAsk, RowContext};
+use crate::{Uses, message_menu};
 
 /// A user message's text with its chips, ready for a text view.
 #[derive(Debug, Clone, PartialEq)]
@@ -183,29 +177,18 @@ pub fn chip_text(
     Some(ChipText::new(source.into(), chips.into()))
 }
 
-/// A message's text with its chips, as its row shows it.
-pub struct Chips<'a> {
-    /// The message.
-    pub id: &'a SharedString,
-    pub text: &'a ChipText,
-    /// Its images, which an image's chip opens the viewer among.
-    pub sent: &'a [SentImageRef],
-    pub images: &'a Images,
-    /// Its text with what find marks in it.
-    pub marked: Option<&'a Entity<TextViewState>>,
-    pub uses: &'static Uses,
-}
-
-/// The text of a message with its chips in its lines.
-pub fn chip_text_view<V: Host>(chips: Chips<'_>, view: &WeakEntity<V>, cx: &App) -> AnyElement {
-    let Chips {
-        id,
-        text,
-        sent,
-        images,
-        marked,
-        uses,
-    } = chips;
+/// The text of the message `id` with its chips in its lines. `sent` are
+/// the message's images, which an image's chip opens the viewer among, and
+/// `marked` its text with what find marks in it.
+pub fn chip_text_view(
+    id: &SharedString,
+    text: &ChipText,
+    sent: &[SentImageRef],
+    marked: Option<&Entity<TextViewState>>,
+    context: &RowContext,
+    cx: &App,
+) -> AnyElement {
+    let (images, uses) = (&context.images, context.uses);
     let theme = cx.theme();
     let cache = images.sent.borrow();
     let state = |attachment: &SharedString| cache.get(attachment).cloned();
@@ -258,36 +241,35 @@ pub fn chip_text_view<V: Host>(chips: Chips<'_>, view: &WeakEntity<V>, cx: &App)
             MessageChip::Mention { .. } => false,
         })
         .collect();
-    let (chips, view, asks) = (text.chips.clone(), view.clone(), images.asks.clone());
-    let on_click = Arc::new(move |index: usize, window: &mut Window, cx: &mut App| {
-        match chips.get(index) {
-            Some(MessageChip::Image { attachment, .. }) => {
-                let Some(at) = gallery.iter().position(|(image, _)| image == attachment) else {
-                    return;
-                };
-                let items: Items = gallery
-                    .iter()
-                    .map(|(id, name)| ViewerItem::sent(id, name))
-                    .collect();
-                asks.send(ImageAsk::View { items, index: at }, cx);
-            }
-            Some(MessageChip::File {
-                attachment,
-                file_name,
-                ..
-            }) => {
-                let (attachment, file_name) = (attachment.to_string(), file_name.to_string());
-                // The view outlives its rows, so the update only fails while it closes.
-                let _ = view.update(cx, |view, cx| {
-                    view.open_attachment(attachment, file_name, cx)
-                });
-            }
-            Some(MessageChip::Thread { thread, .. }) => {
-                (uses.open_thread)(thread.clone(), window, cx)
-            }
-            Some(MessageChip::Mention { .. }) | None => {}
-        }
-    });
+    let (chips, rows) = (text.chips.clone(), context.asks.clone());
+    let asks = images.asks.clone();
+    let on_click =
+        Arc::new(
+            move |index: usize, window: &mut Window, cx: &mut App| match chips.get(index) {
+                Some(MessageChip::Image { attachment, .. }) => {
+                    let Some(at) = gallery.iter().position(|(image, _)| image == attachment) else {
+                        return;
+                    };
+                    let items: Items = gallery
+                        .iter()
+                        .map(|(id, name)| ViewerItem::sent(id, name))
+                        .collect();
+                    asks.send(ImageAsk::View { items, index: at }, cx);
+                }
+                Some(MessageChip::File {
+                    attachment,
+                    file_name,
+                    ..
+                }) => {
+                    let open = Ask::OpenAttachment(attachment.to_string(), file_name.to_string());
+                    rows.send(RowAsk::Window(open), cx);
+                }
+                Some(MessageChip::Thread { thread, .. }) => {
+                    (uses.open_thread)(thread.clone(), window, cx)
+                }
+                Some(MessageChip::Mention { .. }) | None => {}
+            },
+        );
     let style = base::text::TextViewStyle::default()
         .with_foreground(theme.foreground)
         .with_muted_foreground(theme.muted_foreground)

@@ -11,9 +11,8 @@ impl ThreadView {
     /// Opens find over the conversation, or brings the open one forward.
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open.is_some() {
-            self.conversation.update(cx, |conversation, cx| {
-                finding::open(conversation, window, cx)
-            });
+            self.conversation
+                .update(cx, |conversation, cx| conversation.open_find(window, cx));
         }
     }
 
@@ -28,7 +27,7 @@ impl ThreadView {
     ) {
         if self.open.is_some() {
             self.conversation.update(cx, |conversation, cx| {
-                finding::open_at(conversation, query, message, window, cx);
+                conversation.open_find_at(query, message, window, cx);
             });
         }
     }

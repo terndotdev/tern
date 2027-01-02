@@ -10,10 +10,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_conversation::Author;
 
-use super::Row;
+use super::{Kept, Row, RowContext};
 use crate::answers;
 use crate::find_marks::RowMarks;
-use crate::mermaid::ChatDiagrams;
 
 /// A text view parses a new text longer than this off the main thread, and a
 /// shorter one as it gets it: the kit's `MAX_SYNC_FULL_REPLACE_BYTES`.
@@ -37,7 +36,7 @@ const READY: usize = 4;
 /// empty: to one made ready before, or in the next frame ([`Self::prepare`]).
 #[derive(Default)]
 pub struct Texts {
-    kept: HashMap<SharedString, (SharedString, Entity<TextViewState>)>,
+    kept: Kept,
     /// The rows whose long text waits for the next frame.
     waiting: RefCell<HashSet<SharedString>>,
     /// Empty ones that know how to read a text.
@@ -50,7 +49,8 @@ impl Texts {
     /// while it streams, is handed to its parsed text, which parses only
     /// what was added when the text grew.
     pub fn keep(&mut self, rows: &[Row], cx: &mut App) {
-        let mut kept = HashMap::with_capacity(self.kept.len());
+        let mut before = self.kept.take();
+        let mut kept = HashMap::with_capacity(before.len());
         let waiting = self.waiting.get_mut();
         // The newest first, which show as a thread opens.
         for row in rows.iter().rev() {
@@ -64,7 +64,7 @@ impl Texts {
                 Row::Plan { id, markdown } => (id, markdown),
                 _ => continue,
             };
-            let state = match self.kept.remove(id) {
+            let state = match before.remove(id) {
                 Some((given, state)) => {
                     if given != *text && !waiting.contains(id) {
                         state.update(cx, |state, cx| state.set_text(text, cx));
@@ -86,12 +86,17 @@ impl Texts {
             kept.insert(id.clone(), (text.clone(), state));
         }
         waiting.retain(|id| kept.contains_key(id));
-        self.kept = kept;
+        self.kept.replace(kept);
+    }
+
+    /// Those of all rows, to draw the rows with.
+    pub fn kept(&self) -> Kept {
+        self.kept.clone()
     }
 
     /// The parsed text of the row `id`.
     pub fn get(&self, id: &SharedString) -> Option<Entity<TextViewState>> {
-        self.kept.get(id).map(|(_, state)| state.clone())
+        self.kept.borrow().get(id).map(|(_, state)| state.clone())
     }
 
     #[cfg(test)]
@@ -102,11 +107,11 @@ impl Texts {
     }
 
     /// Gives the texts that wait to their text views, and makes others ready
-    /// for the next ones, as `view` reads them. It draws nothing, and goes
+    /// for the next ones, read as in `context`. It draws nothing, and goes
     /// before the list, which may draw their rows in the same frame.
-    pub fn prepare<V: answers::Host>(&self, view: WeakEntity<V>) -> AnyElement {
+    pub fn prepare(&self, context: RowContext) -> AnyElement {
         let waiting: Vec<_> = (self.waiting.take().iter())
-            .filter_map(|id| self.kept.get(id).cloned())
+            .filter_map(|id| self.kept.borrow().get(id).cloned())
             .collect();
         let ready = self.ready.clone();
         let done = waiting.is_empty() && ready.borrow().len() >= READY;
@@ -115,12 +120,12 @@ impl Texts {
                 this.child(canvas(
                     move |_, window, cx| {
                         for (text, state) in waiting {
-                            learn_to_read(&state, &view, window, cx);
+                            learn_to_read(&state, &context, window, cx);
                             state.update(cx, |state, cx| state.set_text(&text, cx));
                         }
                         while ready.borrow().len() < READY {
                             let state = cx.new(|cx| TextViewState::markdown("", cx));
-                            learn_to_read(&state, &view, window, cx);
+                            learn_to_read(&state, &context, window, cx);
                             ready.borrow_mut().push(state);
                         }
                     },
@@ -131,12 +136,12 @@ impl Texts {
     }
 }
 
-/// Lays the empty `state` out, which is how it is told what an answer in `view`
-/// is read with. What that draws names the answer, but how it is parsed does
+/// Lays the empty `state` out, which is how it is told what an answer drawn with
+/// `context` is read with. What that draws names the answer, but how it is parsed does
 /// not, so any answer can have it.
-fn learn_to_read<V: answers::Host>(
+fn learn_to_read(
     state: &Entity<TextViewState>,
-    view: &WeakEntity<V>,
+    context: &RowContext,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -149,11 +154,8 @@ fn learn_to_read<V: answers::Host>(
         id.into(),
         text.into(),
         color,
-        ChatDiagrams {
-            by_default: false,
-            streaming: false,
-        },
-        view,
+        false,
+        context,
         Some(&drawn_from),
         cx,
     )

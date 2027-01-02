@@ -1,47 +1,27 @@
 //! The Markdown of the agent's answers and plans, as the conversation shows
 //! it, how an answer fades in as it streams, an answer's row with what shows
-//! under it, and the card a plan shows in. The thread view keeps each row's
-//! parsed text and the thread's folder, runs a code block's command, starts
-//! a fork and opens a link; it gives them through [`Host`].
+//! under it, and the card a plan shows in. What a code block's
+//! Run and a fork do goes by [`RowAsk`].
 
 use gpui_kit::base;
 use gpui_kit::component::bubble::{Bubble, BubbleVariant};
 use gpui_kit::component::message::{Message, MessageContent, MessageFooter};
-use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_protocol::ids::{RunId, ThreadId};
-use tern_ui::Sends;
 use tern_ui::code_block::{self, Extras};
 use tern_ui::look::{self, Lucide};
 
+use crate::conversation::Ask;
 use crate::find_marks::RowMarks;
-use crate::images::{self, ImageHost};
+use crate::images;
+use crate::rows::{RowAsk, RowContext};
 use crate::text::t;
-use crate::{Uses, mermaid, message_actions, message_menu};
+use crate::{mermaid, message_actions, message_menu};
 
 #[cfg(test)]
 mod tests;
-
-/// The view the answers show in: it keeps each row's parsed text and the
-/// thread's folder, runs a code block's shell command, starts a fork and
-/// opens a link. An answer's images open in its viewer, as [`ImageHost`]
-/// says.
-pub trait Host: ImageHost {
-    /// The thread's folder, which a code block's command runs in and the
-    /// relative paths of an answer's images are under.
-    fn folder(&self) -> Option<SharedString>;
-
-    /// The parsed text of the row `id` names, kept while the thread is open.
-    fn kept_text(&self, id: &SharedString) -> Option<Entity<TextViewState>>;
-
-    /// Runs `command` in a terminal of the thread.
-    fn run_in_terminal(&mut self, command: String, cx: &mut Context<Self>);
-
-    /// Starts a new thread from the answer that closes `run` in `thread`.
-    fn fork(&mut self, thread: ThreadId, run: RunId, cx: &mut Context<Self>);
-}
 
 /// Markdown as the conversation shows it, as upstream's `.chat-markdown`
 /// (`index.css`): selectable, code blocks drawn by [`code_block`] and
@@ -51,33 +31,31 @@ pub trait Host: ImageHost {
 /// [`chat_style`](tern_ui::markdown_style::chat_style) gives
 /// it. An image written on a line of its own, or after the text of its
 /// paragraph, starts a line at the left edge. The body text is `foreground`.
-pub fn markdown<V: Host>(
+pub fn markdown(
     id: SharedString,
     text: SharedString,
     foreground: Hsla,
-    diagrams: mermaid::ChatDiagrams,
-    view: &WeakEntity<V>,
+    streaming: bool,
+    context: &RowContext,
     marks: Option<&RowMarks>,
     cx: &App,
 ) -> base::text::TextView {
-    let thread_view = view.upgrade();
-    let folder = thread_view.as_ref().and_then(|view| view.read(cx).folder());
-    let kept = thread_view
-        .as_ref()
-        .and_then(|view| view.read(cx).kept_text(&id));
+    let (folder, asks) = (context.folder.clone(), context.images.asks.clone());
+    let kept = context.texts.borrow();
+    let kept = kept.get(&id).map(|(_, state)| state);
     // A shell command runs in a terminal of the thread, as upstream's run
     // button: once the message has stopped streaming, and only when the
     // thread has a folder to run it in.
-    let run: Option<code_block::RunCommand> =
-        (!diagrams.streaming && folder.is_some()).then(|| {
-            let view = view.clone();
-            std::sync::Arc::new(move |command: String, _: &mut Window, cx: &mut App| {
-                // The view outlives its list, so the update only fails while it closes.
-                let _ = view.update(cx, |view, cx| view.run_in_terminal(command, cx));
-            }) as code_block::RunCommand
-        });
-    let asks = thread_view.as_ref().map(|view| view.read(cx).images());
-    let asks = asks.map_or_else(Sends::unheard, |images| images.asks.clone());
+    let run: Option<code_block::RunCommand> = (!streaming && folder.is_some()).then(|| {
+        let rows = context.asks.clone();
+        std::sync::Arc::new(move |command: String, _: &mut Window, cx: &mut App| {
+            rows.send(RowAsk::Window(Ask::RunInTerminal(command)), cx);
+        }) as code_block::RunCommand
+    });
+    let diagrams = mermaid::ChatDiagrams {
+        by_default: context.diagrams,
+        streaming,
+    };
     let media = images::MediaContext {
         message: id.clone(),
         text: text.clone(),
@@ -93,7 +71,7 @@ pub fn markdown<V: Host>(
     // any other from its parsed text, kept while the thread is open.
     match (marks.and_then(|marks| marks.text.as_ref()), kept) {
         (Some(state), _) => base::text::TextView::new(state),
-        (None, Some(state)) => base::text::TextView::new(&state),
+        (None, Some(state)) => base::text::TextView::new(state),
         (None, None) => base::text::TextView::markdown(id, text),
     }
     .selectable(true)
@@ -164,17 +142,14 @@ pub struct Answer<'a> {
     /// Whether it closes its response, the only answer that shows its
     /// actions and time.
     pub closing: bool,
-    /// Whether a Mermaid fence shows as its diagram before its code.
-    pub diagrams: bool,
-    pub uses: &'static Uses,
 }
 
 /// An answer's row: its Markdown, and under it, for the answer that closes
 /// its response, copy, fork and the time while the pointer is on it, and
 /// the status of an answer that did not complete.
-pub fn answer<V: Host>(
+pub fn answer(
     answer: Answer<'_>,
-    view: &WeakEntity<V>,
+    context: &RowContext,
     marks: Option<&RowMarks>,
     cx: &App,
 ) -> AnyElement {
@@ -186,29 +161,23 @@ pub fn answer<V: Host>(
         unfinished,
         time,
         closing,
-        diagrams,
-        uses,
     } = answer;
-    let diagrams = mermaid::ChatDiagrams {
-        by_default: diagrams,
-        streaming,
-    };
+    let uses = context.uses;
     let message = Message::new().id(id.clone());
     let theme = cx.theme();
     let copy = message_actions::copy_button(id, text, streaming, cx);
     let actions = message_actions::actions(id);
     let time = message_actions::time(time.clone(), cx);
     let fork = fork.clone().map(|(thread, run)| {
-        let view = view.clone();
+        let asks = context.asks.clone();
         look::icon_button(
             SharedString::from(format!("fork-{id}")),
             Lucide::GitFork,
             t(cx).fork_tooltip,
         )
         .on_click(move |_, _, cx| {
-            let (thread, run) = (thread.clone(), run.clone());
-            // The view outlives its list, so the update only fails while it closes.
-            let _ = view.update(cx, |view, cx| view.fork(thread, run, cx));
+            let fork = Ask::Fork(thread.clone(), run.clone());
+            asks.send(RowAsk::Window(fork), cx);
         })
     });
     message
@@ -221,8 +190,8 @@ pub fn answer<V: Host>(
                         id.clone(),
                         text.clone(),
                         cx.theme().foreground.opacity(0.9),
-                        diagrams,
-                        view,
+                        streaming,
+                        context,
                         marks,
                         cx,
                     )
@@ -262,11 +231,10 @@ pub fn answer<V: Host>(
 
 /// A plan the agent proposed, its Markdown `text` on a card under its
 /// heading.
-pub fn plan<V: Host>(
+pub fn plan(
     id: &SharedString,
     text: &SharedString,
-    diagrams: bool,
-    view: &WeakEntity<V>,
+    context: &RowContext,
     marks: Option<&RowMarks>,
     cx: &App,
 ) -> AnyElement {
@@ -292,11 +260,8 @@ pub fn plan<V: Host>(
             id.clone(),
             text.clone(),
             theme.foreground,
-            mermaid::ChatDiagrams {
-                by_default: diagrams,
-                streaming: false,
-            },
-            view,
+            false,
+            context,
             marks,
             cx,
         ))

@@ -22,20 +22,20 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::PopupMenu;
-use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::*;
 use tern_conversation::Author;
 use tern_conversation::questions::{self, ShownQuestion};
-use tern_conversation_view::images::{ImageAsk, ImageHost, Images};
+use tern_conversation_view::images::{ImageAsk, Images};
 use tern_conversation_view::message_menu::{self, MessageTarget};
 use tern_conversation_view::over::Over;
 use tern_conversation_view::question_banner::{self, QuestionAsk};
 use tern_conversation_view::queue::{self, QueueAsk};
-use tern_conversation_view::rewind_dialog::{self, Rewind};
+use tern_conversation_view::rewind_dialog::{self, Chosen, Rewind};
+use tern_conversation_view::rows::{RowAsk, RowContext};
 use tern_conversation_view::testing::{self, Queued, UserMessage};
-use tern_conversation_view::{answers, chip_text, older, sent_images, user_messages};
-use tern_protocol::ids::{RunId, ThreadId};
+use tern_conversation_view::{chip_text, older, sent_images, user_messages};
+use tern_protocol::ids::RunId;
 use tern_ui::{Sends, text};
 
 /// Where the older rows stand, which the pill over the top shows.
@@ -53,7 +53,6 @@ enum Older {
 /// own, as the thread view is to its list.
 struct Example {
     messages: Vec<UserMessage>,
-    expanded: HashSet<SharedString>,
     heights: Rc<RefCell<HashMap<SharedString, f32>>>,
     queue: Vec<Queued>,
     queue_open: HashSet<RunId>,
@@ -61,7 +60,7 @@ struct Example {
     editing: Option<RunId>,
     over: Entity<Over>,
     older: Older,
-    images: Images,
+    context: RowContext,
     question: ShownQuestion,
     focus: FocusHandle,
 }
@@ -87,9 +86,14 @@ impl Example {
                 ImageAsk::Menu { index, .. } => println!("Open the menu of image {index}"),
             },
         );
+        let rows = Sends::new(
+            cx.weak_entity(),
+            window.window_handle(),
+            |ask| ask,
+            Self::take_row_ask,
+        );
         Self {
             messages: testing::user_messages(),
-            expanded: HashSet::new(),
             heights: Rc::default(),
             queue: testing::queue(),
             queue_open: HashSet::new(),
@@ -97,13 +101,63 @@ impl Example {
             editing: None,
             over: cx.new(|_| Over::default()),
             older: Older::Loading,
-            images: Images {
-                asks,
-                sent: testing::sent_images(),
+            context: RowContext {
+                images: Images {
+                    asks,
+                    sent: testing::sent_images(),
+                },
+                ..testing::row_context(rows)
             },
             question: asked(false),
             focus: cx.focus_handle(),
         }
+    }
+
+    fn take_row_ask(&mut self, ask: RowAsk, window: &mut Window, cx: &mut Context<Self>) {
+        match ask {
+            RowAsk::Toggle { id, .. } => {
+                let expanded = Rc::make_mut(&mut self.context.expanded);
+                if !expanded.remove(&id) {
+                    expanded.insert(id);
+                }
+            }
+            // It asks as the conversation does, with the files offered too.
+            RowAsk::Rewind(rewind) => {
+                let chosen = Sends::heard_by(|chosen: Chosen, _| {
+                    let Rewind {
+                        turn_count, text, ..
+                    } = chosen.rewind;
+                    let what = if chosen.restore_files {
+                        "and its files "
+                    } else {
+                        ""
+                    };
+                    println!(
+                        "Rewind the conversation {what}to turn {turn_count}, before \"{text}\""
+                    );
+                });
+                rewind_dialog::ask(rewind, true, chosen, window, cx);
+            }
+            RowAsk::Menu {
+                target,
+                link,
+                selected,
+                position,
+            } => {
+                let (rows, uses) = (self.context.asks.clone(), self.context.uses);
+                let menu = PopupMenu::build(window, cx, move |menu, _, cx| {
+                    message_menu::menu(menu, &target, link.as_ref(), &selected, &rows, uses, cx)
+                });
+                let over = self.over.clone();
+                over.update(cx, |over, cx| over.open_menu(menu, position, window, cx));
+            }
+            RowAsk::LoadOlder => self.older = Older::Loading,
+            RowAsk::Window(ask) => testing::tell(&ask),
+            // The example's column takes each row's height as it draws, and does not
+            // follow its newest rows.
+            _ => {}
+        }
+        cx.notify();
     }
 
     fn take_question_ask(&mut self, ask: QuestionAsk, _: &mut Window, cx: &mut Context<Self>) {
@@ -135,105 +189,6 @@ impl Example {
     }
 }
 
-impl user_messages::Host for Example {
-    fn toggle(&mut self, key: SharedString, _: usize, cx: &mut Context<Self>) {
-        if !self.expanded.remove(&key) {
-            self.expanded.insert(key);
-        }
-        cx.notify();
-    }
-
-    fn pause_following_tail(&self, _: &App) {
-        // The example's list does not follow its newest rows.
-    }
-
-    fn remeasure_row(&mut self, _: usize, cx: &mut Context<Self>) {
-        // The example's column takes each row's height as it draws.
-        cx.notify();
-    }
-
-    /// Asks as the thread view does, with the files offered too.
-    fn ask_rewind(&mut self, rewind: Rewind, window: &mut Window, cx: &mut Context<Self>) {
-        rewind_dialog::ask(rewind, true, cx.weak_entity(), window, cx);
-    }
-}
-
-impl rewind_dialog::Host for Example {
-    fn rewind(&mut self, rewind: Rewind, files: bool, _: &mut Context<Self>) {
-        let Rewind {
-            thread: _,
-            turn_count,
-            text,
-        } = rewind;
-        let what = if files { "and its files " } else { "" };
-        println!("Rewind the conversation {what}to turn {turn_count}, before \"{text}\"");
-    }
-}
-
-impl ImageHost for Example {
-    fn images(&self) -> &Images {
-        &self.images
-    }
-}
-
-impl chip_text::Host for Example {
-    fn open_attachment(&mut self, attachment: String, file_name: String, _: &mut Context<Self>) {
-        println!("Open {file_name}, the attachment {attachment}");
-    }
-}
-
-impl answers::Host for Example {
-    fn folder(&self) -> Option<SharedString> {
-        None
-    }
-
-    fn kept_text(&self, _: &SharedString) -> Option<Entity<TextViewState>> {
-        None
-    }
-
-    fn run_in_terminal(&mut self, command: String, _: &mut Context<Self>) {
-        println!("Run {command} in a terminal");
-    }
-
-    fn fork(&mut self, thread: ThreadId, run: RunId, _: &mut Context<Self>) {
-        println!("Fork {} from {}", thread.as_str(), run.as_str());
-    }
-}
-
-impl message_menu::Host for Example {
-    fn open_message_menu(
-        &mut self,
-        target: MessageTarget,
-        link: Option<SharedString>,
-        selected: String,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let view = cx.weak_entity();
-        let menu = PopupMenu::build(window, cx, move |menu, _, cx| {
-            message_menu::menu(
-                menu,
-                &target,
-                link.as_ref(),
-                &selected,
-                &view,
-                &testing::USES,
-                cx,
-            )
-        });
-        let over = self.over.clone();
-        over.update(cx, |over, cx| over.open_menu(menu, position, window, cx));
-    }
-}
-
-impl older::Host for Example {
-    fn load_older(&mut self, cx: &mut Context<Self>) {
-        self.older = Older::Loading;
-        cx.notify();
-    }
-}
-
 /// The window's content: the messages, the question and the switch to
 /// multiple choice.
 struct Page {
@@ -256,6 +211,7 @@ impl Render for Page {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = self.host.downgrade();
         let example = self.host.read(cx);
+        let context = &example.context;
         let messages = example
             .messages
             .iter()
@@ -276,15 +232,14 @@ impl Render for Page {
                         steer: message.steer,
                         chips: message.chips.as_ref().map(|chips| {
                             Box::new(|cx: &App| {
-                                let chips = chip_text::Chips {
-                                    id: &message.id,
-                                    text: chips,
-                                    sent: &message.images,
-                                    images: &example.images,
-                                    marked: None,
-                                    uses: &testing::USES,
-                                };
-                                chip_text::chip_text_view(chips, &view, cx)
+                                chip_text::chip_text_view(
+                                    &message.id,
+                                    chips,
+                                    &message.images,
+                                    None,
+                                    context,
+                                    cx,
+                                )
                             }) as Box<dyn FnOnce(&App) -> AnyElement>
                         }),
                         images: (!message.images.is_empty()).then(|| {
@@ -292,19 +247,16 @@ impl Render for Page {
                                 sent_images::sent_images(
                                     &message.id,
                                     &message.images,
-                                    &example.images,
+                                    &context.images,
                                     has_bubble,
                                     cx,
                                 )
                             })
                                 as Box<dyn FnOnce(bool, &App) -> AnyElement>
                         }),
-                        text_size: testing::LOOK.text_size,
-                        uses: &testing::USES,
                     },
-                    &example.expanded,
                     &example.heights,
-                    &view,
+                    context,
                     None,
                     cx,
                 );
@@ -314,7 +266,7 @@ impl Render for Page {
                     fork: None,
                     rewind: message.rewind.clone(),
                 };
-                message_menu::with_menu(row, &message.id, target, &view)
+                message_menu::with_menu(row, &message.id, target, &context.asks)
             })
             .collect::<Vec<_>>();
         let (sending, sending_text) = testing::SENDING;
@@ -332,7 +284,7 @@ impl Render for Page {
                 open: &example.queue_open,
                 words: (testing::USES.queue)(cx),
             },
-            &example.images,
+            &context.images,
             &Sends::new(
                 view.clone(),
                 window.window_handle(),
@@ -345,7 +297,7 @@ impl Render for Page {
         let older = older::status(
             example.older == Older::Loading,
             (example.older == Older::Failed).then_some("The server did not answer."),
-            &view,
+            &context.asks,
             cx,
         );
         let over = example.over.clone();

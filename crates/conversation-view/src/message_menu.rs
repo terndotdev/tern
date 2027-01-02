@@ -14,29 +14,14 @@ use tern_conversation::Author;
 use tern_conversation::file_links::LinkItem;
 use tern_conversation::markdown;
 use tern_protocol::ids::{RunId, ThreadId};
+use tern_ui::Sends;
 
+use crate::conversation::Ask;
 use crate::images::ImageMenuOpened;
 use crate::rewind_dialog::Rewind;
+use crate::rows::RowAsk;
 use crate::text::t;
-use crate::{Uses, answers, message_actions, user_messages};
-
-/// The view a message's menu opens over: it holds the open menu, and it
-/// names and acts on a link's items. A fork goes through
-/// [`answers::Host::fork`] and a rewind through
-/// [`user_messages::Host::ask_rewind`].
-pub trait Host: answers::Host + user_messages::Host {
-    /// Opens the menu for `target` at `position`, with the link the click
-    /// landed on and the text selected.
-    fn open_message_menu(
-        &mut self,
-        target: MessageTarget,
-        link: Option<SharedString>,
-        selected: String,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    );
-}
+use crate::{Uses, message_actions};
 
 /// The link a right click landed on, which the text view reports between
 /// the message's own handlers.
@@ -86,13 +71,13 @@ pub fn follow_link(
 }
 
 /// `message` opening its menu on a right click.
-pub fn with_menu<V: Host>(
+pub fn with_menu(
     message: AnyElement,
     id: &SharedString,
     target: MessageTarget,
-    view: &WeakEntity<V>,
+    asks: &Sends<RowAsk>,
 ) -> AnyElement {
-    let view = view.clone();
+    let asks = asks.clone();
     div()
         .id(SharedString::from(format!("message-menu-{id}")))
         .group(message_actions::MESSAGE_GROUP)
@@ -114,27 +99,30 @@ pub fn with_menu<V: Host>(
             if cx.default_global::<ImageMenuOpened>().0 {
                 return;
             }
-            let (view, target, position) = (view.clone(), target.clone(), event.position);
+            let (asks, target, position) = (asks.clone(), target.clone(), event.position);
             // After the text view had the release, and told of a link.
-            window.defer(cx, move |window, cx| {
+            window.defer(cx, move |_, cx| {
                 let link = cx.default_global::<ClickedLink>().0.take();
                 let selected = std::mem::take(&mut cx.default_global::<SelectedText>().0);
-                // The view outlives its list, so the update only fails while it closes.
-                let _ = view.update(cx, |view, cx| {
-                    view.open_message_menu(target, link, selected, position, window, cx)
-                });
+                let menu = RowAsk::Menu {
+                    target,
+                    link,
+                    selected,
+                    position,
+                };
+                asks.send(menu, cx);
             });
         })
         .child(message)
         .into_any_element()
 }
 
-pub fn menu<V: Host>(
+pub fn menu(
     menu: PopupMenu,
     target: &MessageTarget,
     link: Option<&SharedString>,
     selected: &str,
-    view: &WeakEntity<V>,
+    asks: &Sends<RowAsk>,
     uses: &'static Uses,
     cx: &App,
 ) -> PopupMenu {
@@ -180,13 +168,12 @@ pub fn menu<V: Host>(
         Author::User => menu.item(copy(t.copy, text)),
     };
     if let Some((thread, run)) = target.fork.clone() {
-        let view = view.clone();
+        let asks = asks.clone();
         menu = menu
             .separator()
             .item(PopupMenuItem::new(t.fork).on_click(move |_, _, cx| {
-                let (thread, run) = (thread.clone(), run.clone());
-                // The view outlives its menus.
-                let _ = view.update(cx, |view, cx| view.fork(thread, run, cx));
+                let fork = Ask::Fork(thread.clone(), run.clone());
+                asks.send(RowAsk::Window(fork), cx);
             }));
     }
     if let Some((thread, turn_count)) = target.rewind.clone() {
@@ -196,16 +183,11 @@ pub fn menu<V: Host>(
             turn_count,
             text,
         };
-        let view = view.clone();
-        menu = menu
-            .separator()
-            .item(
-                PopupMenuItem::new(t.rewind_ellipsis).on_click(move |_, window, cx| {
-                    let rewind = rewind.clone();
-                    // The view outlives its menus.
-                    let _ = view.update(cx, |view, cx| view.ask_rewind(rewind, window, cx));
-                }),
-            );
+        let asks = asks.clone();
+        menu = menu.separator().item(
+            PopupMenuItem::new(t.rewind_ellipsis)
+                .on_click(move |_, _, cx| asks.send(RowAsk::Rewind(rewind.clone()), cx)),
+        );
     }
     menu
 }

@@ -6,6 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::{Image, ImageFormat, IntoElement as _, SharedString, px};
@@ -23,14 +24,15 @@ use tern_protocol::thread::{
     ApprovalDecision, ApprovalOption, McpStartupFailure, RuntimeRequestKind, UserInputOption,
     UserInputQuestion,
 };
+use tern_ui::Sends;
 
 use crate::Uses;
 use crate::chip_text::{ChipText, MessageChip};
-use crate::conversation::Look;
-use crate::images::{SentImage, SentImageRef, SentImages};
-use crate::mermaid::ChatDiagrams;
+use crate::conversation::{Ask, Look};
+use crate::images::{Images, SentImage, SentImageRef, SentImages};
 use crate::message_chips::chip_link;
 use crate::queue;
+use crate::rows::{Kept, RowAsk, RowContext};
 use crate::sent_images::ratio;
 use crate::user_messages::ScheduleLabels;
 
@@ -97,11 +99,46 @@ pub const LOOK: Look = Look {
     rail: true,
 };
 
-/// The Mermaid fences of an answer that has stopped streaming.
-pub const DIAGRAMS: ChatDiagrams = ChatDiagrams {
-    by_default: LOOK.diagrams,
-    streaming: false,
-};
+/// What rows share that nothing opened yet, whose asks `asks` hears.
+pub fn row_context(asks: Sends<RowAsk>) -> RowContext {
+    RowContext {
+        uses: &USES,
+        asks,
+        images: Images::alone(SentImages::default()),
+        folder: None,
+        texts: Kept::default(),
+        expanded: Rc::default(),
+        text_size: LOOK.text_size,
+        diagrams: LOOK.diagrams,
+        stopping: false,
+        silence: None,
+        responding: Rc::default(),
+    }
+}
+
+/// Prints what a window would do, where there is none to do it in.
+pub fn tell(ask: &Ask) {
+    match ask {
+        Ask::Respond { request, decision } => {
+            println!("Answer {} with {decision:?}", request.as_str());
+        }
+        Ask::Rewind { text, .. } => println!("Rewind to before \"{text}\""),
+        Ask::Fork(thread, run) => println!("Fork {} from {}", thread.as_str(), run.as_str()),
+        Ask::RunInTerminal(command) => println!("Run {command} in a terminal"),
+        Ask::OpenAttachment(id, name) => println!("Open {name}, the attachment {id}"),
+        Ask::ShowChanges(turn) => println!("Show what turn {turn} changed"),
+        Ask::ChangeProjectFolder => println!("Change the project's folder"),
+        Ask::McpSignIn(target, _) => println!("Sign in to {}", target.server),
+        Ask::Menu(..) => println!("Open a menu"),
+        Ask::Fail(why) => println!("{why}"),
+        Ask::SendQueued(run) => println!("Send {} now", run.as_str()),
+        Ask::EditQueued(run) => println!("Edit {}", run.as_str()),
+        Ask::CancelEdit => println!("End the edit"),
+        Ask::CancelQueued(run) => println!("Remove {}", run.as_str()),
+        // There is no server behind it.
+        Ask::Fetch(_) | Ask::Send(_) | Ask::Echoed(_) => {}
+    }
+}
 
 /// Each `[name](path)` as its name, as the composer shows a file mention.
 fn show_mentions(text: &str) -> (String, Vec<Range<usize>>) {

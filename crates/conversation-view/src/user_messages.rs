@@ -2,12 +2,11 @@
 //! words as typed, the long message that folds past a height, the line a
 //! message another sender sent folds to with what opens its source, the
 //! mark over a steer, and the actions and time under it while the pointer is
-//! on it. The thread view keeps which messages are open and how tall each
-//! measured, draws a message's chips and images, asks before a rewind, and
-//! knows the threads and scheduled tasks; it gives them through [`Host`].
+//! on it. How tall each measured is kept beside them, as a long one folds by
+//! that.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
@@ -24,26 +23,9 @@ use crate::Uses;
 use crate::find_marks::RowMarks;
 use crate::message_actions;
 use crate::rewind_dialog::Rewind;
+use crate::rows::{RowAsk, RowContext};
+use crate::steps::Need;
 use crate::text::t;
-
-/// The view the user's messages show in: it opens and closes a message and
-/// measures its row again, asks before a rewind, and names and opens the
-/// threads and scheduled tasks a message came from.
-pub trait Host: Sized + 'static {
-    /// Opens or closes what `key` names in the row `row`, a folded message
-    /// or a long one's full text, whose height changes.
-    fn toggle(&mut self, key: SharedString, row: usize, cx: &mut Context<Self>);
-
-    /// Stops the conversation from following its newest rows, as opening a
-    /// folded message does, so it stays where the user is reading.
-    fn pause_following_tail(&self, cx: &App);
-
-    /// Measures the row `row` again, after its height changed.
-    fn remeasure_row(&mut self, row: usize, cx: &mut Context<Self>);
-
-    /// Asks how to do `rewind`, which goes to before a message.
-    fn ask_rewind(&mut self, rewind: Rewind, window: &mut Window, cx: &mut Context<Self>);
-}
 
 /// What the line of a schedule's prompt and its link say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,11 +36,10 @@ pub struct ScheduleLabels {
     pub open_task: &'static str,
 }
 
-/// What the thread view draws for a message of the user's itself.
+/// Draws the text of a message with its chips.
 type Draw<'a> = Box<dyn FnOnce(&App) -> AnyElement + 'a>;
 
-/// What the thread view draws for the images above a message, told whether a
-/// bubble sits under them.
+/// Draws the images above a message, told whether a bubble sits under them.
 type DrawImages<'a> = Box<dyn FnOnce(bool, &App) -> AnyElement + 'a>;
 
 /// A message of the user's, as its row shows it.
@@ -89,21 +70,16 @@ pub struct UserMessage<'a> {
     pub chips: Option<Draw<'a>>,
     /// Draws the images it carries, for a message with images.
     pub images: Option<DrawImages<'a>>,
-    /// The text size the user chose, in pixels, which a long message's fold is
-    /// measured in.
-    pub text_size: f32,
-    pub uses: &'static Uses,
 }
 
 /// A message of the user's: its words as typed, not read as Markdown, in a
 /// bubble, with its images above it, and under it, while the pointer is on
-/// it, the source it came from, its time, the rewind and copy. `expanded`
-/// are the messages open and `heights` how tall each measured.
-pub fn message<V: Host>(
+/// it, the source it came from, its time, the rewind and copy. `heights`
+/// are how tall each message measured.
+pub fn message(
     message: UserMessage<'_>,
-    expanded: &HashSet<SharedString>,
     heights: &Rc<RefCell<HashMap<SharedString, f32>>>,
-    view: &WeakEntity<V>,
+    context: &RowContext,
     marks: Option<&RowMarks>,
     cx: &App,
 ) -> AnyElement {
@@ -121,15 +97,16 @@ pub fn message<V: Host>(
         steer,
         chips,
         images,
-        text_size: rem,
-        uses,
     } = message;
+    let (asks, uses, expanded) = (&context.asks, context.uses, &context.expanded);
+    // A long message's fold is measured in it.
+    let rem = context.text_size;
     let theme = cx.theme();
     let copy = message_actions::copy_button(id, text, streaming, cx);
     let actions = message_actions::actions(id);
     let time = message_actions::time(time.clone(), cx);
     let rewind = rewind.clone().map(|(thread, turn_count)| {
-        let (view, text) = (view.clone(), text.clone());
+        let (asks, text) = (asks.clone(), text.clone());
         let rewind = Rewind {
             thread,
             turn_count,
@@ -140,11 +117,7 @@ pub fn message<V: Host>(
             Lucide::Undo2,
             t(cx).rewind_tooltip,
         )
-        .on_click(move |_, window, cx| {
-            let rewind = rewind.clone();
-            // The view outlives its list, so the update only fails while it closes.
-            let _ = view.update(cx, |view, cx| view.ask_rewind(rewind, window, cx));
-        })
+        .on_click(move |_, _, cx| asks.send(RowAsk::Rewind(rewind.clone()), cx))
     });
     let t = t(cx);
     // Messages from another agent, scheduled prompts and
@@ -155,7 +128,7 @@ pub fn message<V: Host>(
         let sender_title = sender.as_ref().and_then(|(thread, title, linked)| {
             sender_title(thread, title.clone(), *linked, uses, cx)
         });
-        let (view, toggle) = (view.clone(), id.clone());
+        let (asks, id) = (asks.clone(), id.clone());
         let folded = Folded {
             fold,
             sender_title,
@@ -165,14 +138,10 @@ pub fn message<V: Host>(
         };
         fold_header(SharedString::from(format!("fold-{id}")), folded, uses, cx).on_click(
             move |_, _, cx| {
-                let toggle = toggle.clone();
-                // The view outlives its list, so the update only fails while it closes.
-                let _ = view.update(cx, |view, cx| {
-                    if !open {
-                        view.pause_following_tail(cx);
-                    }
-                    view.toggle(toggle, index, cx)
-                });
+                if !open {
+                    asks.send(RowAsk::ReadHere, cx);
+                }
+                asks.send(toggle(&id, index), cx);
             },
         )
     });
@@ -200,7 +169,7 @@ pub fn message<V: Host>(
     let collapsed = foldable && !expanded.contains(&full_key);
     let body = show_text.then(|| {
         let measure = {
-            let (heights, key, view) = (heights.clone(), id.clone(), view.clone());
+            let (heights, key, asks) = (heights.clone(), id.clone(), asks.clone());
             canvas(
                 move |bounds, _, cx| {
                     let height = f32::from(bounds.size.height);
@@ -211,13 +180,7 @@ pub fn message<V: Host>(
                     // Folding changes the row's height, so the list
                     // measures it again.
                     if folds(before) != folds(Some(height)) {
-                        let view = view.clone();
-                        cx.defer(move |cx| {
-                            let _ = view.update(cx, |view, cx| {
-                                view.remeasure_row(index, cx);
-                                cx.notify();
-                            });
-                        });
+                        asks.send(RowAsk::Measure(index), cx);
                     }
                 },
                 |_, _, _, _| {},
@@ -256,7 +219,7 @@ pub fn message<V: Host>(
             })
     });
     let show_more = foldable.then(|| {
-        let (view, toggle) = (view.clone(), full_key.clone());
+        let (asks, full) = (asks.clone(), full_key.clone());
         h_flex().justify_end().mt_1p5().child(
             Button::new(SharedString::from(format!("show-more-{id}")))
                 .ghost()
@@ -267,11 +230,7 @@ pub fn message<V: Host>(
                 } else {
                     t.show_less
                 })
-                .on_click(move |_, _, cx| {
-                    let toggle = toggle.clone();
-                    // The view outlives its list, so the update only fails while it closes.
-                    let _ = view.update(cx, |view, cx| view.toggle(toggle, index, cx));
-                }),
+                .on_click(move |_, _, cx| asks.send(toggle(&full, index), cx)),
         )
     });
     // The mark over a steer, as upstream's
@@ -358,6 +317,16 @@ pub fn message<V: Host>(
             )
         })
         .into_any_element()
+}
+
+/// Opens or closes what `id` names in the row `row`: a folded message, or a long one's full
+/// text.
+fn toggle(id: &SharedString, row: usize) -> RowAsk {
+    RowAsk::Toggle {
+        id: id.clone(),
+        need: Need::Nothing,
+        row,
+    }
 }
 
 /// The title of the thread whose agent sent a message: the one the message

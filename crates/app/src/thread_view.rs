@@ -26,7 +26,7 @@ use tern_ui::scroller::ScrollerState;
 
 pub use tern_composer_view::catalog::CommandCatalog;
 use tern_conversation_view::blank::{self, Blank};
-use tern_conversation_view::conversation::{self, Conversation, finding};
+use tern_conversation_view::conversation::{self, Conversation};
 use tern_conversation_view::images::{self, ImageAsk, Images};
 use tern_conversation_view::question_banner;
 use tern_conversation_view::rows::Row;
@@ -149,7 +149,7 @@ impl ThreadView {
             home,
             on_read: pages::follow(&pages),
         };
-        let conversation = cx.new(|cx| Conversation::new(setup, cx));
+        let conversation = cx.new(|cx| Conversation::new(setup, window, cx));
         // The view draws both, so it is drawn again with them.
         cx.observe(&conversation, |_, _, cx| cx.notify()).detach();
         cx.observe(&pages, |_, _, cx| cx.notify()).detach();
@@ -433,7 +433,7 @@ impl Render for ThreadView {
         let conversation = self.conversation.clone();
         let rail = (blank.is_none() && look.rail).then(|| {
             conversation.update(cx, |_, cx| {
-                conversation::message_rail(self.above, cx).into_any_element()
+                Conversation::message_rail(self.above, cx).into_any_element()
             })
         });
         let body = match blank {
@@ -448,10 +448,10 @@ impl Render for ThreadView {
                     over: Pages::render_painter(&self.pages, cx),
                     page: pages::drawn_by(&self.pages),
                 };
-                conversation.update(cx, |this, cx| conversation::body(this, parts, cx))
+                conversation.update(cx, |this, cx| this.body(parts, cx))
             }
         };
-        let texts = conversation.update(cx, |this, cx| conversation::prepare_texts(this, cx));
+        let texts = conversation.read(cx).prepare_texts();
         v_flex()
             .id("thread-view")
             .group(tern_composer_view::attachments::drop_group())

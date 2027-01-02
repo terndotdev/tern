@@ -2,47 +2,32 @@
 //! opens nothing.
 
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{Bounds, Modifiers, MouseButton, SharedString, WeakEntity};
+use gpui_kit::{Bounds, Modifiers, MouseButton, SharedString};
 use tern_conversation::image_viewer::ZoomView;
-use tern_protocol::ids::{RunId, ThreadId};
 use tern_ui::look;
 
 use super::*;
-use crate::answers::{self, Host};
+use crate::answers;
 use crate::mermaid;
-use crate::testing::DIAGRAMS;
+use crate::rows::RowContext;
+use crate::testing::row_context;
 
 /// Much wider than high.
 const WIDE: &str = "flowchart LR\n  A[First step] --> B[Second step] --> C[Third step] --> D[Last]";
-
-impl Host for View {
-    fn folder(&self) -> Option<SharedString> {
-        None
-    }
-
-    fn kept_text(&self, _: &SharedString) -> Option<Entity<TextViewState>> {
-        None
-    }
-
-    fn run_in_terminal(&mut self, _: String, _: &mut Context<Self>) {}
-
-    fn fork(&mut self, _: ThreadId, _: RunId, _: &mut Context<Self>) {}
-}
 
 /// An answer in a view of its own, as it reads the conversation it is in.
 struct Answer {
     text: SharedString,
     width: f32,
-    host: WeakEntity<View>,
+    context: RowContext,
 }
 
 impl Render for Answer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (id, color) = ("answer".into(), cx.theme().foreground);
         let text = self.text.clone();
-        let answer = answers::markdown(id, text, color, DIAGRAMS, &self.host, None, cx);
+        let answer = answers::markdown(id, text, color, false, &self.context, None, cx);
         div().w(px(self.width)).child(answer)
     }
 }
@@ -52,8 +37,15 @@ impl Render for Answer {
 fn answer(view: &Entity<View>, source: &str, width: f32, cx: &mut VisualTestContext) {
     let text = SharedString::from(format!("```mermaid\n{source}\n```"));
     view.update(cx, |view, cx| {
-        let host = cx.weak_entity();
-        let answer = cx.new(|_| Answer { text, width, host });
+        let context = RowContext {
+            images: view.images.clone(),
+            ..row_context(Sends::unheard())
+        };
+        let answer = cx.new(|_| Answer {
+            text,
+            width,
+            context,
+        });
         view.under = Some(Box::new(move |_| answer.clone().into_any_element()));
         cx.notify();
     });

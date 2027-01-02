@@ -16,7 +16,7 @@ use tern_l10n::Locale;
 use tern_protocol::ids::MessageId;
 use tern_protocol::thread::TurnItemContent;
 
-use super::{Conversation, Host, load_older};
+use super::Conversation;
 use crate::find::{self, Find};
 use crate::rows::Row;
 
@@ -45,11 +45,7 @@ impl Conversation {
     /// The find bar over the top right of the conversation, while it is
     /// open. `clear` is a child that fills it, which keeps what floats over
     /// the window off it.
-    pub fn find_bar<V: Host>(
-        &self,
-        clear: impl IntoElement,
-        cx: &mut Context<V>,
-    ) -> Option<AnyElement> {
+    pub fn find_bar(&self, clear: impl IntoElement, cx: &mut Context<Self>) -> Option<AnyElement> {
         let find = self.find.as_ref()?;
         let loading =
             (self.thread.projection.is_none() && self.closed.is_none()) || self.older_to_come();
@@ -83,174 +79,167 @@ impl Conversation {
             })
             .map(|row| SharedString::from(row.item.id.0.clone()))
     }
-}
 
-/// Opens find over the conversation, or brings the open one forward and
-/// searches again from the rows on screen, as upstream's `openThreadFind`.
-pub fn open<V: Host>(view: &mut V, window: &mut Window, cx: &mut Context<V>) {
-    if view.conversation().find.is_some() {
-        let start = view.conversation().viewport_start(cx);
-        search(view, start, cx);
-    } else {
-        view.conversation_mut().find = Some(Find::new(window, cx));
-        // The rows are read for find as they are built.
-        view.set_rows(cx);
-    }
-    if let Some(find) = &view.conversation().find {
-        find.focus(window, cx);
-    }
-    cx.notify();
-}
-
-/// Opens find on `query`, at the message `message` when it is given, as a
-/// match of the sidebar's search opens it, upstream's `openThreadFindOnQuery`.
-pub fn open_at<V: Host>(
-    view: &mut V,
-    query: String,
-    message: Option<MessageId>,
-    window: &mut Window,
-    cx: &mut Context<V>,
-) {
-    open(view, window, cx);
-    let Some(find) = &mut view.conversation_mut().find else {
-        return;
-    };
-    find.set_query(query, message, window, cx);
-    query_changed(view, cx);
-}
-
-/// Searches for the query as it is now typed.
-pub(crate) fn typed<V: Host>(view: &mut V, cx: &mut Context<V>) {
-    if let Some(find) = &mut view.conversation_mut().find {
-        find.clear_start();
-    }
-    query_changed(view, cx);
-}
-
-/// Selects the match `delta` after the selected one and brings it into view.
-pub(crate) fn step<V: Host>(view: &mut V, delta: isize, cx: &mut Context<V>) {
-    let find = view.conversation_mut().find.as_mut();
-    if find.is_some_and(|find| find.step(delta)) {
-        show_hit(view, cx);
+    /// Opens find over the conversation, or brings the open one forward and
+    /// searches again from the rows on screen, as upstream's `openThreadFind`.
+    pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.is_some() {
+            let start = self.viewport_start(cx);
+            self.search_find(start, cx);
+        } else {
+            self.find = Some(Find::new(window, cx));
+            // The rows are read for find as they are built.
+            self.set_rows(cx);
+        }
+        if let Some(find) = &self.find {
+            find.focus(window, cx);
+        }
         cx.notify();
     }
-}
 
-/// Counts the rows again after they changed, keeping the selected match, and
-/// selects the message find was opened at once it has loaded.
-pub fn refresh<V: Host>(view: &mut V, cx: &mut Context<V>) {
-    let Some(find) = &mut view.conversation_mut().find else {
-        return;
-    };
-    if find.start().is_some() {
-        query_changed(view, cx);
-        return;
-    }
-    if find.refresh(cx) {
-        show_hit(view, cx);
-    }
-    load_searched(view, cx);
-}
-
-fn query_changed<V: Host>(view: &mut V, cx: &mut Context<V>) {
-    let conversation = view.conversation();
-    let waiting_for_start =
-        conversation.thread.projection.is_none() || conversation.older_to_come();
-    let start = conversation.find.as_ref().and_then(Find::start);
-    let (start, resolved) = match start {
-        Some(message) => match conversation.row_of_message(message) {
-            Some(row) => (
-                Some(Hit {
-                    row: row.to_string(),
-                    occurrence: 0,
-                }),
-                true,
-            ),
-            // Not loaded yet: wait for the snapshot and older pages, then
-            // select once it arrives.
-            None if waiting_for_start => (None, false),
-            None => (conversation.viewport_start(cx), true),
-        },
-        None => (conversation.viewport_start(cx), false),
-    };
-    if let Some(find) = &mut view.conversation_mut().find
-        && resolved
-    {
-        find.clear_start();
-    }
-    search(view, start, cx);
-    load_searched(view, cx);
-}
-
-/// Searches the rows for the query and selects the first match from `start`,
-/// then brings it into view.
-fn search<V: Host>(view: &mut V, start: Option<Hit>, cx: &mut Context<V>) {
-    let Some(find) = &mut view.conversation_mut().find else {
-        return;
-    };
-    find.search(start.as_ref(), cx);
-    // While the message it was opened at loads, nothing is selected.
-    if find.start().is_none() {
-        show_hit(view, cx);
-    }
-    cx.notify();
-}
-
-/// Asks for the page before the loaded rows while a query is typed, so find
-/// counts the whole thread.
-fn load_searched<V: Host>(view: &mut V, cx: &mut Context<V>) {
-    let conversation = view.conversation();
-    let searching = conversation
-        .find
-        .as_ref()
-        .is_some_and(|find| find.has_query(cx));
-    if searching && conversation.older_to_come() {
-        load_older(view, cx);
-    }
-}
-
-/// Brings the selected match's row into view: a turn folded over it opens,
-/// as does a folded or long message of the user's, and the list scrolls the
-/// row below the bar unless it is already in view.
-fn show_hit<V: Host>(view: &mut V, cx: &mut Context<V>) {
-    let conversation = view.conversation_mut();
-    let Some((id, turn)) = conversation.find.as_ref().and_then(Find::hit_row) else {
-        return;
-    };
-    if let Some(turn) = turn.cloned()
-        && conversation.open_turns.insert(turn)
-    {
-        view.set_rows(cx);
-    }
-    let conversation = view.conversation_mut();
-    let Some(index) = conversation.rows.iter().position(|row| row.id() == &id) else {
-        return;
-    };
-    if matches!(
-        &conversation.rows[index],
-        Row::Message {
-            author: Author::User,
-            ..
-        }
+    /// Opens find on `query`, at the message `message` when it is given, as a
+    /// match of the sidebar's search opens it, upstream's `openThreadFindOnQuery`.
+    pub fn open_find_at(
+        &mut self,
+        query: String,
+        message: Option<MessageId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
-        let expanded = Rc::make_mut(&mut conversation.expanded);
-        let opened =
-            expanded.insert(id.clone()) | expanded.insert(SharedString::from(format!("full-{id}")));
-        if opened {
-            conversation.remeasure_row(index, cx);
+        self.open_find(window, cx);
+        let Some(find) = &mut self.find else {
+            return;
+        };
+        find.set_query(query, message, window, cx);
+        self.find_query_changed(cx);
+    }
+
+    /// Searches for the query as it is now typed.
+    pub(crate) fn find_typed(&mut self, cx: &mut Context<Self>) {
+        if let Some(find) = &mut self.find {
+            find.clear_start();
+        }
+        self.find_query_changed(cx);
+    }
+
+    /// Selects the match `delta` after the selected one and brings it into view.
+    pub(crate) fn find_step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let find = self.find.as_mut();
+        if find.is_some_and(|find| find.step(delta)) {
+            self.show_hit(cx);
+            cx.notify();
         }
     }
-    conversation.scroller.update(cx, |scroller, cx| {
-        let in_view = scroller.item_bounds(index).is_some_and(|bounds| {
-            let viewport = scroller.viewport();
-            // Its top in view below the bar, or above the top while the row
-            // runs into view, where the text view scrolls to the line.
-            bounds.bottom() > viewport.top()
-                && bounds.top() < viewport.bottom() - VIEW_MARGIN
-                && (bounds.top() < viewport.top() || bounds.top() >= viewport.top() + VIEW_MARGIN)
-        });
-        if !in_view {
-            scroller.scroll_to_item_below(index, VIEW_MARGIN, cx);
+
+    /// Counts the rows again after they changed, keeping the selected match, and
+    /// selects the message find was opened at once it has loaded.
+    pub fn refresh_find(&mut self, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else {
+            return;
+        };
+        if find.start().is_some() {
+            self.find_query_changed(cx);
+            return;
         }
-    });
+        if find.refresh(cx) {
+            self.show_hit(cx);
+        }
+        self.load_searched(cx);
+    }
+
+    fn find_query_changed(&mut self, cx: &mut Context<Self>) {
+        let waiting_for_start = self.thread.projection.is_none() || self.older_to_come();
+        let start = self.find.as_ref().and_then(Find::start);
+        let (start, resolved) = match start {
+            Some(message) => match self.row_of_message(message) {
+                Some(row) => (
+                    Some(Hit {
+                        row: row.to_string(),
+                        occurrence: 0,
+                    }),
+                    true,
+                ),
+                // Not loaded yet: wait for the snapshot and older pages, then
+                // select once it arrives.
+                None if waiting_for_start => (None, false),
+                None => (self.viewport_start(cx), true),
+            },
+            None => (self.viewport_start(cx), false),
+        };
+        if let Some(find) = &mut self.find
+            && resolved
+        {
+            find.clear_start();
+        }
+        self.search_find(start, cx);
+        self.load_searched(cx);
+    }
+
+    /// Searches the rows for the query and selects the first match from `start`,
+    /// then brings it into view.
+    fn search_find(&mut self, start: Option<Hit>, cx: &mut Context<Self>) {
+        let Some(find) = &mut self.find else {
+            return;
+        };
+        find.search(start.as_ref(), cx);
+        // While the message it was opened at loads, nothing is selected.
+        if find.start().is_none() {
+            self.show_hit(cx);
+        }
+        cx.notify();
+    }
+
+    /// Asks for the page before the loaded rows while a query is typed, so find
+    /// counts the whole thread.
+    fn load_searched(&mut self, cx: &mut Context<Self>) {
+        let searching = self.find.as_ref().is_some_and(|find| find.has_query(cx));
+        if searching && self.older_to_come() {
+            self.load_older(cx);
+        }
+    }
+
+    /// Brings the selected match's row into view: a turn folded over it opens,
+    /// as does a folded or long message of the user's, and the list scrolls the
+    /// row below the bar unless it is already in view.
+    fn show_hit(&mut self, cx: &mut Context<Self>) {
+        let Some((id, turn)) = self.find.as_ref().and_then(Find::hit_row) else {
+            return;
+        };
+        if let Some(turn) = turn.cloned()
+            && self.open_turns.insert(turn)
+        {
+            self.set_rows(cx);
+        }
+        let Some(index) = self.rows.iter().position(|row| row.id() == &id) else {
+            return;
+        };
+        if matches!(
+            &self.rows[index],
+            Row::Message {
+                author: Author::User,
+                ..
+            }
+        ) {
+            let expanded = Rc::make_mut(&mut self.expanded);
+            let opened = expanded.insert(id.clone())
+                | expanded.insert(SharedString::from(format!("full-{id}")));
+            if opened {
+                self.remeasure_row(index, cx);
+            }
+        }
+        self.scroller.update(cx, |scroller, cx| {
+            let in_view = scroller.item_bounds(index).is_some_and(|bounds| {
+                let viewport = scroller.viewport();
+                // Its top in view below the bar, or above the top while the row
+                // runs into view, where the text view scrolls to the line.
+                bounds.bottom() > viewport.top()
+                    && bounds.top() < viewport.bottom() - VIEW_MARGIN
+                    && (bounds.top() < viewport.top()
+                        || bounds.top() >= viewport.top() + VIEW_MARGIN)
+            });
+            if !in_view {
+                scroller.scroll_to_item_below(index, VIEW_MARGIN, cx);
+            }
+        });
+    }
 }

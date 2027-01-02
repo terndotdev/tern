@@ -19,7 +19,7 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex}
 use gpui_kit::*;
 use serde_json::{Value, json};
 use tern_conversation::mcp::MutedNotices;
-use tern_conversation_view::conversation::{self, Ask, Conversation, Parts, Setup, finding};
+use tern_conversation_view::conversation::{Ask, Conversation, Parts, Setup};
 use tern_conversation_view::rows::Changes;
 use tern_conversation_view::{Uses, testing};
 use tern_protocol::ids::{ThreadId, TurnItemId};
@@ -211,7 +211,7 @@ impl Example {
             home: cx.focus_handle(),
             on_read: Box::new(|_, _| {}),
         };
-        let conversation = cx.new(|cx| Conversation::new(setup, cx));
+        let conversation = cx.new(|cx| Conversation::new(setup, window, cx));
         cx.observe(&conversation, |_, _, cx| cx.notify()).detach();
         let asks = Sends::new(cx.weak_entity(), window.window_handle(), |ask| ask, take);
         conversation.update(cx, |conversation, cx| {
@@ -226,44 +226,22 @@ impl Example {
 
     fn open_find(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.conversation.update(cx, |conversation, cx| {
-            finding::open_at(conversation, "clamp".to_owned(), None, window, cx);
+            conversation.open_find_at("clamp".to_owned(), None, window, cx);
         });
     }
 }
 
 /// Says what the conversation asks, and takes an approval that is answered away.
 fn take(example: &mut Example, ask: Ask, _: &mut Window, cx: &mut Context<Example>) {
-    match ask {
-        Ask::Respond { request, decision } => {
-            println!("Answer {} with {decision:?}", request.0);
-            example.conversation.update(cx, |conversation, cx| {
-                if let Some(projection) = &mut conversation.thread.projection {
-                    projection
-                        .runtime_requests
-                        .retain(|pending| pending.id != request);
-                }
-                conversation.set_rows(cx);
-            });
-        }
-        Ask::Rewind { .. } => println!("Rewind the thread"),
-        Ask::Fork(thread, run) => println!("Fork {} from {}", thread.as_str(), run.as_str()),
-        Ask::RunInTerminal(command) => println!("Run {command} in a terminal"),
-        Ask::OpenAttachment(_, name) => println!("Open {name}"),
-        Ask::ShowChanges(turn) => println!("Show the changes of turn {turn}"),
-        Ask::ChangeProjectFolder => println!("Change the project's folder"),
-        Ask::McpSignIn(target, _) => println!("Sign in to {}", target.server),
-        // The `messages` example opens the menu itself.
-        Ask::Menu(..) => println!("Open the menu of a message"),
-        Ask::Fail(why) => println!("{why}"),
-        // The snapshot holds the whole thread, and the items all their details. None of them
-        // carries an image, and no message waits.
-        Ask::Fetch(_)
-        | Ask::Send(_)
-        | Ask::SendQueued(_)
-        | Ask::EditQueued(_)
-        | Ask::CancelEdit
-        | Ask::CancelQueued(_)
-        | Ask::Echoed(_) => {}
+    testing::tell(&ask);
+    if let Ask::Respond { request, .. } = ask {
+        example.conversation.update(cx, |conversation, cx| {
+            if let Some(projection) = &mut conversation.thread.projection {
+                let requests = &mut projection.runtime_requests;
+                requests.retain(|pending| pending.id != request);
+            }
+            conversation.set_rows(cx);
+        });
     }
 }
 
@@ -293,10 +271,10 @@ impl Render for Example {
                 .relative()
                 .flex_1()
                 .min_h_0()
-                .child(conversation::prepare_texts(conversation, cx))
-                .child(conversation::body(conversation, parts, cx))
+                .child(conversation.prepare_texts())
+                .child(conversation.body(parts, cx))
                 .children(conversation.find_bar(Empty, cx));
-            let rail = conversation::message_rail(px(0.), cx).into_any_element();
+            let rail = Conversation::message_rail(px(0.), cx).into_any_element();
             (body, rail, conversation.find_open())
         });
         let open = (!find_open).then(|| {

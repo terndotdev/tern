@@ -24,7 +24,7 @@ use tern_ui::scroller::ScrollerState;
 use crate::rows::GUTTER;
 use crate::text::{t, text};
 
-use super::{Conversation, Host, Row};
+use super::{Conversation, Row};
 use gesture::Gesture;
 
 pub(super) mod gesture;
@@ -127,7 +127,7 @@ impl Rail {
     /// Follows the pointer as the rail is drawn. Once it has left the marks
     /// and the card, the card goes after [`GRACE`], unless it is back by then
     /// or has come nearer to the card.
-    fn follow<V: Host>(&mut self, pointer: Point<Pixels>, on_marks: bool, cx: &Context<V>) {
+    fn follow(&mut self, pointer: Point<Pixels>, on_marks: bool, cx: &Context<Conversation>) {
         let card = self.card.take();
         let shows = self.hover.is_some() && self.rested;
         let on_card = shows
@@ -494,77 +494,19 @@ fn marks(layout: Layout, count: usize, lit: Range<usize>, motion: Motion) -> imp
     .size_full()
 }
 
-/// The message rail of a conversation, for its view to draw over the
-/// [`body`](super::body) and the composer, which keep the same room beside them.
-/// The pane goes on `above` over the view.
-pub fn overlay<V: Host>(above: Pixels, cx: &Context<V>) -> impl IntoElement + use<V> {
-    div().absolute().inset_0().child(in_room(cx.processor(
-        move |view, area: Bounds<Pixels>, window, cx| {
-            let (gutter, rem) = (view.gutter(), window.rem_size());
-            let conversation = view.conversation_mut();
-            let width = conversation.look.width;
-            let rail = &mut conversation.rail;
-            let count = rail.ids.len();
-            let Some(layout) = Layout::new(area.size, above, width, gutter, rem, count) else {
-                rail.dismiss();
-                return div();
-            };
-            let state = conversation.scroller.read(cx);
-            let top = state.logical_scroll_top();
-            rail.moved(state);
-            if let Some(selection) = &mut rail.selection {
-                selection.top = Some(top);
-            }
-            // With a pixel of rounding.
-            let end = END.to_pixels(rem) + px(1.);
-            let mut viewport = state.viewport();
-            viewport.origin.y += end;
-            viewport.size.height -= end;
-            let lit = rail.visible(top.item_ix..state.item_count(), viewport, |i| {
-                state.item_bounds(i)
-            });
-            let pointer = window.mouse_position();
-            let on_marks = layout.strip().contains(&(pointer - area.origin));
-            rail.follow(pointer, on_marks, cx);
-            let card = rail.hover.as_ref().filter(|_| rail.rested);
-            let card = card.map(|h| layout.card(h.y, area.size.height));
-            // The card stays under the pointer. The mark follows its question,
-            // even after a prepend changes the groups under that pointer.
-            let center = rail
-                .hover
-                .as_ref()
-                .map(|h| layout.question_mark(rail.by_id[&h.id], count));
-            if rail.hover.as_ref().is_some_and(|h| h.stepped) {
-                rail.motion = Motion {
-                    center,
-                    start: None,
-                };
-            } else {
-                rail.motion.follow(center, layout.marks, Instant::now());
-            }
-            let buttons = controls(&conversation.rail, area, layout, lit, rem, cx);
-            let mut body = div().size_full().child(hear_gestures(cx)).child(buttons);
-            if let Some((h, card)) = conversation.rail.hover.as_ref().zip(card) {
-                body = body.child(preview(conversation, h, card, cx));
-            }
-            body
-        },
-    )))
-}
-
 // A 1.25rem row button centered on the resting mark extends left of
 // the strip. Include that part of both buttons in the hover group.
 fn button_overhang(rem: Pixels) -> Pixels {
     ARROW_WIDTH.to_pixels(rem) / 2. - MARK_INSET - px(REST_LENGTH / 2.)
 }
 
-fn controls<V: Host>(
+fn controls(
     rail: &Rail,
     area: Bounds<Pixels>,
     layout: Layout,
     lit: Range<usize>,
     rem: Pixels,
-    cx: &Context<V>,
+    cx: &Context<Conversation>,
 ) -> impl IntoElement {
     let count = rail.ids.len();
     let first = rail.current(lit.start);
@@ -590,7 +532,7 @@ fn controls<V: Host>(
                     .disabled(id.is_none())
                     .on_click(cx.listener(move |view, _, _, cx| {
                         if let Some(id) = &id {
-                            jump(view, id, cx);
+                            view.jump_to(id, cx);
                         }
                     })),
             )
@@ -605,12 +547,12 @@ fn controls<V: Host>(
         .cursor_pointer()
         .child(marks(layout, count, lit, rail.motion.clone()))
         .on_mouse_move(cx.listener(move |view, event: &MouseMoveEvent, _, cx| {
-            let rail = &mut view.conversation_mut().rail;
+            let rail = &mut view.rail;
             if event.pressed_button.is_none()
                 && rail.ids.len() == count
                 && rail.point_at(layout, event.position.y - area.top())
             {
-                rest(view, cx);
+                view.rest_on_marks(cx);
                 cx.notify();
             }
         }))
@@ -621,14 +563,14 @@ fn controls<V: Host>(
         }))
         .on_scroll(cx.listener(move |view, event: &ScrollEvent, window, cx| {
             // A click dismisses the preview without moving the pointer.
-            let rail = &mut view.conversation_mut().rail;
+            let rail = &mut view.rail;
             if rail.hover.is_none() && rail.ids.len() == count {
                 rail.point_at(layout, event.position.y - area.top());
             }
-            scroll(view, event, window, cx);
+            view.scroll_rail(event, window, cx);
         }))
         .on_click(cx.listener(move |view, event: &ClickEvent, _, cx| {
-            let rail = &view.conversation().rail;
+            let rail = &view.rail;
             let id = if let Some(h) = &rail.hover {
                 h.id.clone()
             } else if rail.ids.len() == count {
@@ -637,7 +579,7 @@ fn controls<V: Host>(
             } else {
                 return;
             };
-            jump(view, &id, cx);
+            view.jump_to(&id, cx);
         }));
     v_flex()
         .id(GROUP)
@@ -662,24 +604,82 @@ fn controls<V: Host>(
         ))
 }
 
-/// Has the card show once the pointer has been on the marks for [`REST`].
-fn rest<V: Host>(view: &mut V, cx: &mut Context<V>) {
-    let rail = &mut view.conversation_mut().rail;
-    if rail.rested || rail.resting.is_some() {
-        return;
+impl Conversation {
+    /// The message rail, to draw over the [`body`](Conversation::body) and the composer, which
+    /// keep the same room beside them. The pane goes on `above` over the view.
+    pub fn message_rail(above: Pixels, cx: &Context<Self>) -> impl IntoElement + use<> {
+        div().absolute().inset_0().child(in_room(cx.processor(
+            move |conversation, area: Bounds<Pixels>, window, cx| {
+                let (gutter, rem) = (conversation.gutter(), window.rem_size());
+                let width = conversation.look.width;
+                let rail = &mut conversation.rail;
+                let count = rail.ids.len();
+                let Some(layout) = Layout::new(area.size, above, width, gutter, rem, count) else {
+                    rail.dismiss();
+                    return div();
+                };
+                let state = conversation.scroller.read(cx);
+                let top = state.logical_scroll_top();
+                rail.moved(state);
+                if let Some(selection) = &mut rail.selection {
+                    selection.top = Some(top);
+                }
+                // With a pixel of rounding.
+                let end = END.to_pixels(rem) + px(1.);
+                let mut viewport = state.viewport();
+                viewport.origin.y += end;
+                viewport.size.height -= end;
+                let lit = rail.visible(top.item_ix..state.item_count(), viewport, |i| {
+                    state.item_bounds(i)
+                });
+                let pointer = window.mouse_position();
+                let on_marks = layout.strip().contains(&(pointer - area.origin));
+                rail.follow(pointer, on_marks, cx);
+                let card = rail.hover.as_ref().filter(|_| rail.rested);
+                let card = card.map(|h| layout.card(h.y, area.size.height));
+                // The card stays under the pointer. The mark follows its question,
+                // even after a prepend changes the groups under that pointer.
+                let center = rail
+                    .hover
+                    .as_ref()
+                    .map(|h| layout.question_mark(rail.by_id[&h.id], count));
+                if rail.hover.as_ref().is_some_and(|h| h.stepped) {
+                    rail.motion = Motion {
+                        center,
+                        start: None,
+                    };
+                } else {
+                    rail.motion.follow(center, layout.marks, Instant::now());
+                }
+                let buttons = controls(&conversation.rail, area, layout, lit, rem, cx);
+                let mut body = div().size_full().child(hear_gestures(cx)).child(buttons);
+                if let Some((h, card)) = conversation.rail.hover.as_ref().zip(card) {
+                    body = body.child(preview(conversation, h, card, cx));
+                }
+                body
+            },
+        )))
     }
-    rail.resting = Some(cx.spawn(async move |view, cx| {
-        cx.background_executor().timer(REST).await;
-        let _ = view.update(cx, |view, cx| {
-            view.conversation_mut().rail.rested = true;
-            cx.notify();
-        });
-    }));
+
+    /// Has the card show once the pointer has been on the marks for [`REST`].
+    fn rest_on_marks(&mut self, cx: &mut Context<Self>) {
+        let rail = &mut self.rail;
+        if rail.rested || rail.resting.is_some() {
+            return;
+        }
+        rail.resting = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(REST).await;
+            let _ = this.update(cx, |this, cx| {
+                this.rail.rested = true;
+                cx.notify();
+            });
+        }));
+    }
 }
 
 /// Has the rail follow the trackpad wherever the pointer is. A gesture can go
 /// on over the rail that began elsewhere, and the other way around.
-fn hear_gestures<V: Host>(cx: &Context<V>) -> impl IntoElement + use<V> {
+fn hear_gestures(cx: &Context<Conversation>) -> impl IntoElement + use<> {
     let view = cx.weak_entity();
     canvas(
         |_, _, _| (),
@@ -690,7 +690,7 @@ fn hear_gestures<V: Host>(cx: &Context<V>) -> impl IntoElement + use<V> {
                 };
                 let now = cx.background_executor().now();
                 let over = view.update(cx, |view, _| {
-                    let gesture = &mut view.conversation_mut().rail.gesture;
+                    let gesture = &mut view.rail.gesture;
                     gesture.hear(distance, event.touch_phase, now)
                 });
                 if over.unwrap_or(false) {
@@ -703,108 +703,106 @@ fn hear_gestures<V: Host>(cx: &Context<V>) -> impl IntoElement + use<V> {
     .size_full()
 }
 
-fn scroll<V: Host>(view: &mut V, event: &ScrollEvent, _: &mut Window, cx: &mut Context<V>) {
-    cx.stop_propagation();
-    let c = view.conversation_mut();
-    let now = cx.background_executor().now();
-    let gesture = gesture::distance(event)
-        .and_then(|distance| c.rail.gesture.step(distance, event.touch_phase, now));
-    let steps = match (gesture, event.delta) {
-        (Some(steps), _) => return glide(view, steps, cx),
-        (None, ScrollDelta::Lines(lines)) => c.rail.notch(lines.y),
-        // It scrolls as it does over the text, whatever scrolls in the rows
-        // behind the card.
-        (None, ScrollDelta::Pixels(delta)) => {
-            c.scroller
-                .update(cx, |state, cx| state.scroll_by(-delta.y, cx));
-            cx.notify();
+impl Conversation {
+    fn scroll_rail(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let now = cx.background_executor().now();
+        let gesture = gesture::distance(event)
+            .and_then(|distance| self.rail.gesture.step(distance, event.touch_phase, now));
+        let steps = match (gesture, event.delta) {
+            (Some(steps), _) => return self.glide(steps, cx),
+            (None, ScrollDelta::Lines(lines)) => self.rail.notch(lines.y),
+            // It scrolls as it does over the text, whatever scrolls in the rows
+            // behind the card.
+            (None, ScrollDelta::Pixels(delta)) => {
+                self.scroller
+                    .update(cx, |state, cx| state.scroll_by(-delta.y, cx));
+                cx.notify();
+                return;
+            }
+        };
+        let Some((current, index)) = self.rail.step(steps, 0, self.scroller.read(cx)) else {
+            return;
+        };
+        // At either boundary leave the reader's place in a long answer intact.
+        if current != index {
+            self.go_to_question(index, cx);
+        }
+        // The rail consumes the wheel before it reaches the list. Fetch at
+        // the boundary, keeping the same question until the next wheel step.
+        if index == 0 && self.older_to_come() {
+            self.load_older(cx);
+        }
+        cx.notify();
+    }
+
+    /// Goes `steps` questions on with a gesture. The card never goes without the
+    /// conversation: where no more are loaded, both wait for the next page, as a
+    /// scroll of the text does.
+    fn glide(&mut self, steps: isize, cx: &mut Context<Self>) {
+        if steps == 0 {
             return;
         }
-    };
-    let Some((current, index)) = c.rail.step(steps, 0, c.scroller.read(cx)) else {
-        return;
-    };
-    // At either boundary leave the reader's place in a long answer intact.
-    if current != index {
-        go(view, index, cx);
+        // It goes from where the reader is, not on to a question picked before.
+        self.stay_here(cx);
+        let first = self.rail.not_loaded();
+        let Some((current, index)) = self.rail.step(steps, first, self.scroller.read(cx)) else {
+            return;
+        };
+        if current != index {
+            self.go_to_question(index, cx);
+        }
+        if steps < 0 && index < first + AHEAD && self.older_to_come() {
+            self.load_older(cx);
+        }
+        cx.notify();
     }
-    // The rail consumes the wheel before it reaches the list. Fetch at
-    // the boundary, keeping the same question until the next wheel step.
-    if index == 0 && view.conversation().older_to_come() {
-        super::load_older(view, cx);
-    }
-    cx.notify();
-}
 
-/// Goes `steps` questions on with a gesture. The card never goes without the
-/// conversation: where no more are loaded, both wait for the next page, as a
-/// scroll of the text does.
-fn glide<V: Host>(view: &mut V, steps: isize, cx: &mut Context<V>) {
-    if steps == 0 {
-        return;
+    pub(super) fn jump_to(&mut self, id: &SharedString, cx: &mut Context<Self>) {
+        let rail = &mut self.rail;
+        rail.hover = None;
+        if let Some(&index) = rail.by_id.get(id) {
+            self.go_to_question(index, cx);
+        }
+        cx.notify();
     }
-    let c = view.conversation_mut();
-    // It goes from where the reader is, not on to a question picked before.
-    c.stay_here(cx);
-    let first = c.rail.not_loaded();
-    let Some((current, index)) = c.rail.step(steps, first, c.scroller.read(cx)) else {
-        return;
-    };
-    if current != index {
-        go(view, index, cx);
-    }
-    if steps < 0 && index < first + AHEAD && view.conversation().older_to_come() {
-        super::load_older(view, cx);
-    }
-    cx.notify();
-}
 
-pub(super) fn jump<V: Host>(view: &mut V, id: &SharedString, cx: &mut Context<V>) {
-    let rail = &mut view.conversation_mut().rail;
-    rail.hover = None;
-    if let Some(&index) = rail.by_id.get(id) {
-        go(view, index, cx);
+    /// Scrolls to a question. One that is not loaded stays wanted while the pages
+    /// up to it load, one after another, and the reader stays where they are.
+    fn go_to_question(&mut self, question: usize, cx: &mut Context<Self>) {
+        let id = self.rail.ids[question].clone();
+        if let Some(row) = self.rail.row(question) {
+            self.rail.wanted = None;
+            self.rail.select(id);
+            self.scroller
+                .update(cx, |state, cx| state.scroll_to_item(row, cx));
+        } else {
+            let state = self.scroller.read(cx);
+            // The scrollbar can be on its way to another place.
+            state.cancel_drag();
+            self.rail.wanted = Some((id, state.scrolls()));
+            self.load_older(cx);
+        }
     }
-    cx.notify();
-}
 
-/// Scrolls to a question. One that is not loaded stays wanted while the pages
-/// up to it load, one after another, and the reader stays where they are.
-fn go<V: Host>(view: &mut V, question: usize, cx: &mut Context<V>) {
-    let c = view.conversation_mut();
-    let id = c.rail.ids[question].clone();
-    if let Some(row) = c.rail.row(question) {
-        c.rail.wanted = None;
-        c.rail.select(id);
-        c.scroller
-            .update(cx, |state, cx| state.scroll_to_item(row, cx));
-    } else {
-        let state = c.scroller.read(cx);
-        // The scrollbar can be on its way to another place.
-        state.cancel_drag();
-        c.rail.wanted = Some((id, state.scrolls()));
-        super::load_older(view, cx);
-    }
-}
-
-/// Goes on to the question wanted once a page landed. After one that failed
-/// it goes to the first message instead, where why shows, with the retry.
-pub(super) fn go_on<V: Host>(view: &mut V, cx: &mut Context<V>) {
-    let c = view.conversation_mut();
-    c.rail.moved(c.scroller.read(cx));
-    let Some((id, _)) = &c.rail.wanted else {
-        return;
-    };
-    let question = c.rail.by_id.get(id).copied();
-    if c.thread.older_error().is_some() {
-        c.rail.wanted = None;
-        c.scroller
-            .update(cx, |state, cx| state.scroll_to_item(0, cx));
-    } else if let Some(question) = question {
-        go(view, question, cx);
-    } else {
-        // A rewind took it away meanwhile.
-        c.rail.wanted = None;
+    /// Goes on to the question wanted once a page landed. After one that failed
+    /// it goes to the first message instead, where why shows, with the retry.
+    pub(super) fn go_on_to_wanted(&mut self, cx: &mut Context<Self>) {
+        self.rail.moved(self.scroller.read(cx));
+        let Some((id, _)) = &self.rail.wanted else {
+            return;
+        };
+        let question = self.rail.by_id.get(id).copied();
+        if self.thread.older_error().is_some() {
+            self.rail.wanted = None;
+            self.scroller
+                .update(cx, |state, cx| state.scroll_to_item(0, cx));
+        } else if let Some(question) = question {
+            self.go_to_question(question, cx);
+        } else {
+            // A rewind took it away meanwhile.
+            self.rail.wanted = None;
+        }
     }
 }
 
@@ -929,11 +927,11 @@ fn older_question(asked: &ThreadQuestion, index: usize, locale: Locale) -> Share
     (t.attached)(&composed(&names.join(", "))).into()
 }
 
-fn preview<V: Host>(
+fn preview(
     c: &Conversation,
     hover: &Hover,
     card: Bounds<Pixels>,
-    cx: &Context<V>,
+    cx: &Context<Conversation>,
 ) -> impl IntoElement {
     let theme = cx.theme();
     let id = hover.id.clone();
@@ -950,15 +948,15 @@ fn preview<V: Host>(
         // Only the card itself takes clicks. The transparent room above
         // and below a short answer still belongs to the conversation.
         .on_mouse_move(cx.listener(|view, _: &MouseMoveEvent, _, cx| {
-            if view.conversation().rail.leaving.is_none() {
+            if view.rail.leaving.is_none() {
                 cx.notify();
             }
         }))
         // The card can get lower under the pointer from one question to the
         // next. What goes on there without a move is still the rail's.
         .on_scroll(cx.listener(|view, event: &ScrollEvent, window, cx| {
-            if view.conversation().rail.over == Some(event.position) {
-                scroll(view, event, window, cx);
+            if view.rail.over == Some(event.position) {
+                view.scroll_rail(event, window, cx);
             }
         }))
         .child(
@@ -977,8 +975,8 @@ fn preview<V: Host>(
                         cx.notify();
                     }
                 }))
-                .on_scroll(cx.listener(scroll))
-                .on_click(cx.listener(move |view, _, _, cx| jump(view, &id, cx)))
+                .on_scroll(cx.listener(Conversation::scroll_rail))
+                .on_click(cx.listener(move |view, _, _, cx| view.jump_to(&id, cx)))
                 .child(
                     canvas(
                         move |bounds, _, _| drawn.set(Some(bounds)),
