@@ -9717,6 +9717,7 @@ dependencies = [
  "jiff",
  "serde_json",
  "tern-core",
+ "tern-l10n",
  "tern-protocol",
 ]
 
