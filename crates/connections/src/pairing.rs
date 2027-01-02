@@ -12,8 +12,7 @@ use tern_core::Endpoint;
 use tern_core::address::is_loopback;
 use tern_core::transport::{self, ReachError};
 
-/// The query or hash parameter that carries a pairing code.
-const TOKEN_PARAM: &str = "token";
+use crate::pairing_link::code_in;
 
 /// What the token exchange calls a pairing code, today and before #910.
 const BOOTSTRAP_TOKEN_TYPE: &str = "urn:tern:params:oauth:token-type:environment-bootstrap";
@@ -107,27 +106,11 @@ fn read(server: &str, code: &str) -> Result<PairingTarget, PairingError> {
 /// A pairing link such as `https://host/pair#token=CODE`.
 fn from_link(input: &str) -> Option<PairingTarget> {
     let url = parse_url(input).ok()?;
-    let code = token(&url)?;
+    let code = code_in(&url)?;
     Some(PairingTarget {
         http_origin: origin(&url),
         code,
     })
-}
-
-fn token(url: &Url) -> Option<String> {
-    let from_hash = url.fragment().and_then(|fragment| {
-        url::form_urlencoded::parse(fragment.as_bytes())
-            .find(|(key, _)| key == TOKEN_PARAM)
-            .map(|(_, value)| value.trim().to_owned())
-    });
-    let from_query = || {
-        url.query_pairs()
-            .find(|(key, _)| key == TOKEN_PARAM)
-            .map(|(_, value)| value.trim().to_owned())
-    };
-    from_hash
-        .filter(|code| !code.is_empty())
-        .or_else(|| from_query().filter(|code| !code.is_empty()))
 }
 
 /// Parses an address. Without a scheme, a server on this machine is reached
