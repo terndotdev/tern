@@ -20,6 +20,7 @@ layer = "server"
 tier = "app"
 
 [dependencies]
+aws-lc-rs.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 http-body-util.workspace = true
@@ -27,8 +28,6 @@ hyper.workspace = true
 hyper-util.workspace = true
 jiff.workspace = true
 regex = "1"
-# HMAC for session tokens and tickets, ECDSA P-256 for DPoP proofs.
-ring = "0.17"
 # The database; bundled SQLite has FTS5, which message search uses.
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde.workspace = true

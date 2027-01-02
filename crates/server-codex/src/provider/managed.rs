@@ -218,7 +218,7 @@ impl ManagedRuntime {
         let profile_key = record.profile_key();
         // A profile can have multiple simultaneous launches. Give each a
         // distinct broker selector so a probe cannot borrow a turn's grant.
-        use ring::rand::{SecureRandom, SystemRandom};
+        use aws_lc_rs::rand::{SecureRandom, SystemRandom};
         let mut nonce = [0; 32];
         SystemRandom::new()
             .fill(&mut nonce)

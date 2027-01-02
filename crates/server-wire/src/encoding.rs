@@ -1,6 +1,6 @@
 //! Effect's `Base64Url`, which reads and writes credentials in upstream.
 
-use ring::digest;
+use aws_lc_rs::digest;
 
 /// Effect's `Base64Url.decode` (`effect/encoding/Base64Url.ts`): line breaks
 /// are dropped, padding is optional but must be whole, and the final

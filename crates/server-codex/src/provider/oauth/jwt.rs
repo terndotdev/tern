@@ -2,7 +2,7 @@
 //! Effect's `Jwt.verifyWithKeySet`): signed with RS256 or ES256 by a key of the issuer's set, for
 //! this client, not expired.
 
-use ring::signature::{self, RsaPublicKeyComponents, UnparsedPublicKey};
+use aws_lc_rs::signature::{self, RsaPublicKeyComponents, UnparsedPublicKey};
 use serde_json::Value;
 use tern_server_wire::encoding::base64url;
 

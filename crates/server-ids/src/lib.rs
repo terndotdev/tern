@@ -109,7 +109,7 @@ pub fn subagent_thread(
     if legacy.contains(&long) {
         return long;
     }
-    let digest = ring::digest::digest(&ring::digest::SHA256, long.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, long.as_bytes());
     format!("thread:subagent:{}", &hex(digest.as_ref())[..16])
 }
 
@@ -409,7 +409,7 @@ pub fn run_signal_item(run_id: &str, signal: &str) -> String {
 /// `scopeRef`: a Git ref under a checkpoint scope (`ordinal/<n>` or `pre-rewind`), from the first
 /// 32 hex digits of the scope id's SHA-256 encoded as unpadded base64url text.
 pub fn checkpoint_scope_ref(scope_id: &str, name: &str) -> String {
-    let digest = ring::digest::digest(&ring::digest::SHA256, scope_id.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, scope_id.as_bytes());
     let hex = hex(digest.as_ref());
     format!(
         "{CHECKPOINT_REFS}{}/{name}",

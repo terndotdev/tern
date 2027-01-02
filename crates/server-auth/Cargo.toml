@@ -18,11 +18,11 @@ layer = "server"
 tier = "feature"
 
 [dependencies]
+# HMAC for session tokens and tickets, ECDSA P-256 for DPoP proofs.
+aws-lc-rs.workspace = true
 hyper.workspace = true
 jiff.workspace = true
 regex = "1"
-# HMAC for session tokens and tickets, ECDSA P-256 for DPoP proofs.
-ring = "0.17"
 rusqlite = { version = "0.44", features = ["bundled"] }
 serde.workspace = true
 serde_json.workspace = true

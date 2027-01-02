@@ -158,7 +158,7 @@ pub(crate) fn private_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn opaque_id() -> io::Result<String> {
-    use ring::rand::{SecureRandom, SystemRandom};
+    use aws_lc_rs::rand::{SecureRandom, SystemRandom};
     use std::fmt::Write;
     let mut bytes = [0u8; 16];
     SystemRandom::new()

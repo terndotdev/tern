@@ -19,12 +19,12 @@ pure = true
 http = ["dep:bytes", "dep:http-body-util", "dep:hyper"]
 
 [dependencies]
+aws-lc-rs.workspace = true
 bytes = { workspace = true, optional = true }
 http-body-util = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }
 jiff.workspace = true
 regex = "1"
-ring = "0.17"
 serde.workspace = true
 serde_json.workspace = true
 

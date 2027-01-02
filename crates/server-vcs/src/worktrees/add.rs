@@ -58,7 +58,7 @@ pub(super) fn worktrees_directory(setting: &str, default: &str, home: &str) -> O
 /// the first 16 hex digits of the SHA-256 of `<common dir>\0<branch>`.
 pub(super) fn folder_name(common_dir: &str, branch: &str) -> String {
     let identity = format!("{common_dir}\0{branch}");
-    let digest = ring::digest::digest(&ring::digest::SHA256, identity.as_bytes());
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, identity.as_bytes());
     let hash: String = digest.as_ref()[..8]
         .iter()
         .map(|byte| format!("{byte:02x}"))
