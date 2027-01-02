@@ -1,5 +1,5 @@
 //! The New threads settings section, which `tern-providers-view` draws, over
-//! the active server and its projects as the workspace keeps them.
+//! the active server and its projects as the desk keeps them.
 
 use std::rc::Rc;
 

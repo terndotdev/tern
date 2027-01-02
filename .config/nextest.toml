@@ -3,5 +3,5 @@
 # and well under one a minute later. Why is not known (#1858). Their output, which
 # nextest leaves out of a test that passes, has the time of each step.
 [[profile.default.overrides]]
-filter = 'binary_id(tern::bin/tern) & test(/^workspace::open_files::viewer_tests::/)'
+filter = 'binary_id(tern::bin/tern) & test(/^desk::open_files::viewer_tests::/)'
 success-output = "immediate"

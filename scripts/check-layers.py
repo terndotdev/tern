@@ -96,7 +96,7 @@ GLOBALS = {
     "OfWindow": "main.rs",
     "Prefs": "prefs.rs",
     "Preview": "prefs/themes.rs",
-    "UnderWay": "workspace/perf.rs",
+    "UnderWay": "desk/perf.rs",
 }
 IMPL_GLOBAL = re.compile(r"\bimpl\b[^{};]*?\bGlobal\s+for\s+(?:\w+\s*::\s*)*(\w+)")
 SETS_GLOBAL = re.compile(r"\b(?:set_global|default_global)\b")
@@ -106,8 +106,8 @@ FIELDS = {
     # The state and what the views were last given of it, where the window was as it was drawn
     # last, when the state looks again, what GPUI needs, how a task reaches the window, and the
     # connections.
-    "Workspace": (
-        "workspace.rs",
+    "Desk": (
+        "desk.rs",
         {"state", "shown", "place", "wake", "stage", "door", "runs"},
     ),
     # What the state gives it to draw, the entities of its composer, of its conversation and of
@@ -157,8 +157,8 @@ FIELDS = {
 # What the state gives to be carried out, and the file that takes each apart. Other types have
 # the same names, so no other file is looked at.
 TAKEN_APART = {
-    "Open": "crates/app/src/workspace/queue.rs",
-    "Shown": "crates/app/src/workspace/queue.rs",
+    "Open": "crates/app/src/desk/queue.rs",
+    "Shown": "crates/app/src/desk/queue.rs",
     "Wakes": "crates/state/src/lib.rs",
     "Followed": "crates/state/src/server.rs",
 }

@@ -1,5 +1,5 @@
 //! The Hooks settings section, which `tern-providers-view` draws, over the
-//! active server's settings as the workspace keeps them.
+//! active server's settings as the desk keeps them.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;

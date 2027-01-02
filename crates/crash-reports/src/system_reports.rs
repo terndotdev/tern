@@ -300,9 +300,9 @@ mod tests {
                     {
                         "imageIndex": 0,
                         "imageOffset": 4096,
-                        "symbol": "_RNvMs0_NtCs4fqI2P2rA04_4tern9workspaceNtB5_9Workspace6render",
+                        "symbol": "_RNvMs0_NtCs4fqI2P2rA04_4tern4deskNtB5_4Desk6render",
                         "symbolLocation": 12,
-                        "sourceFile": "workspace.rs",
+                        "sourceFile": "desk.rs",
                         "sourceLine": 120,
                     },
                     {"imageIndex": 0, "imageOffset": 255},
@@ -326,7 +326,7 @@ mod tests {
             backtrace.lines().collect::<Vec<_>>(),
             [
                 "   0: AGXMetalG16G -[AGXG16GFamilyCommandBuffer renderCommandEncoderWithDescriptor:] + 88",
-                "   1: tern _RNvMs0_NtCs4fqI2P2rA04_4tern9workspaceNtB5_9Workspace6render + 12 (workspace.rs:120)",
+                "   1: tern _RNvMs0_NtCs4fqI2P2rA04_4tern4deskNtB5_4Desk6render + 12 (desk.rs:120)",
                 "   2: tern 0xff",
                 "   3: ? 0x10",
             ]

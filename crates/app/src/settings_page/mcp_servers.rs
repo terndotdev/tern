@@ -1,6 +1,6 @@
 //! The MCP servers settings section, which `tern-conversation-view` draws,
 //! over the active server's settings, the sign-ins agents asked for and the
-//! hidden notices as the workspace and the prefs keep them.
+//! hidden notices as the desk and the prefs keep them.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -13,8 +13,8 @@ use tern_protocol::server::SettingsPatch;
 use tern_protocol::thread::McpStartupFailure;
 
 use super::given::{Given, Way};
+use crate::desk::McpSignIns;
 use crate::prefs::{self, Prefs};
-use crate::workspace::McpSignIns;
 
 pub(super) use tern_conversation_view::mcp_servers::text;
 

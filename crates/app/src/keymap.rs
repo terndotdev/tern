@@ -213,7 +213,7 @@ pub static SHORTCUTS: &[Shortcut] = &[
         |t| t.menu_new_thread_without_project
     ),
     // Upstream's `mod+f`. The surface with focus decides where it finds
-    // (`workspace/find.rs`).
+    // (`desk/find.rs`).
     shortcut!(
         Threads,
         "chat.find",
@@ -334,13 +334,13 @@ pub static SHORTCUTS: &[Shortcut] = &[
         ToggleSettle,
         |locale l| tern_sidebar_view::text::text(l).settle_or_unsettle
     ),
-    // Bound in the workspace's context: a binding with no context counts as
+    // Bound in the desk's context: a binding with no context counts as
     // the deepest. A text field's deeper binding keeps undoing typing there.
     shortcut!(
         Threads,
         "thread.undo",
         Some(primary_key!("z")),
-        Some(workspace::CONTEXT),
+        Some(desk::CONTEXT),
         UndoThreadAction,
         |locale l| tern_sidebar_view::text::text(l).undo_thread_action
     ),
@@ -353,12 +353,12 @@ pub static SHORTCUTS: &[Shortcut] = &[
         |locale l| tern_sidebar_view::text::text(l).regenerate_title
     ),
     // The search field and buttons of the sidebar and of the Workflows page are
-    // in their contexts too, and keep the key (`workspace/sidebar/rename.rs`).
+    // in their contexts too, and keep the key (`desk/sidebar/rename.rs`).
     shortcut!(
         Threads,
         "thread.rename",
         Some(RENAME_KEY),
-        Some(workspace::RENAME_CONTEXT),
+        Some(desk::RENAME_CONTEXT),
         RenameThread,
         |locale l| tern_sidebar_view::text::text(l).rename_selected
     ),
@@ -980,13 +980,13 @@ mod tests {
                     .first()
                     .map(|binding| binding.action().boxed_clone())
             };
-            let workspace = crate::workspace::CONTEXT;
-            assert!(first(&[workspace]).is_none());
-            let in_panel = first(&[workspace, CONTEXT]).unwrap();
+            let desk = crate::desk::CONTEXT;
+            assert!(first(&[desk]).is_none());
+            let in_panel = first(&[desk, CONTEXT]).unwrap();
             assert!(in_panel.as_any().is::<ClosePanelTab>());
             // A terminal in the panel keeps the key: it closes the
             // terminal, or goes to its shell on Ctrl desktops.
-            let in_terminal = first(&[workspace, CONTEXT, tern_terminal_view::CONTEXT]);
+            let in_terminal = first(&[desk, CONTEXT, tern_terminal_view::CONTEXT]);
             if super::PRIMARY_IS_CONTROL {
                 assert!(in_terminal.is_none());
             } else {
@@ -1004,7 +1004,7 @@ mod tests {
             apply(cx);
             let key = Keystroke::parse(primary_key!("r")).unwrap();
             let bound = |context: &str| {
-                let stack = [crate::workspace::CONTEXT, context]
+                let stack = [crate::desk::CONTEXT, context]
                     .map(|context| KeyContext::parse(context).unwrap());
                 let (bindings, _) = cx
                     .key_bindings()

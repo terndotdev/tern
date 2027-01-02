@@ -1,0 +1,60 @@
+//! The conversations, whose rows and fields need GPUI. Which thread the main one is of,
+//! the state says.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use gpui_kit::{Bounds, Entity, Pixels, Subscription};
+use tern_protocol::ids::ThreadId;
+use tokio::sync::oneshot;
+
+use super::Pictures;
+use crate::desk::composers::At;
+use crate::pane_view::PaneView;
+use crate::state::Pane;
+
+pub(crate) struct Conversations {
+    /// That of the thread or the new thread on screen.
+    pub(crate) main: Entity<PaneView>,
+    /// That in the panel beside it: of a side chat, a subagent or a new subagent, as
+    /// the tab there says.
+    pub(crate) beside: Entity<PaneView>,
+    /// The agents that wait for a side chat on its way, by the side chat. Each hears once
+    /// whether it opened, or that the window is on another server as this is dropped.
+    pub(crate) askers: HashMap<ThreadId, oneshot::Sender<Result<(), String>>>,
+    /// Where their composers are, once the state said.
+    pub(crate) at: [Option<At>; 2],
+    /// What the state has of the files of their composers.
+    pub(crate) pictures: Pictures,
+    /// Where that and the pinned card beside it were last laid out, in window coordinates,
+    /// to tell whether the card fits.
+    pub(crate) area: Rc<Cell<Bounds<Pixels>>>,
+    /// Has the tabs of the changes and the files follow what its turns did. They read again
+    /// also where a thread that came anew says the same as before, so this hears of each time
+    /// and no value is compared.
+    pub(crate) _main_changes: Subscription,
+}
+
+impl Conversations {
+    pub(crate) fn of(&self, pane: Pane) -> &Entity<PaneView> {
+        match pane {
+            Pane::Main => &self.main,
+            Pane::Beside => &self.beside,
+        }
+    }
+
+    /// Where the composer of `pane` is.
+    pub(crate) fn at(&mut self, pane: Pane) -> &mut Option<At> {
+        let [main, beside] = &mut self.at;
+        match pane {
+            Pane::Main => main,
+            Pane::Beside => beside,
+        }
+    }
+
+    /// Both, in the order the state names them.
+    pub(crate) fn views(&self) -> [Entity<PaneView>; 2] {
+        [self.main.clone(), self.beside.clone()]
+    }
+}

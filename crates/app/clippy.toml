@@ -4,7 +4,7 @@ allow-expect-in-tests = true
 allow-panic-in-tests = true
 
 # The window must not update itself from inside its own update, which panics only
-# once that line runs (docs/state.md, "Checks and migration").
+# once that line runs (docs/state.md, "Checks").
 disallowed-methods = [
     { path = "gpui::Context::entity", reason = "updating the window with it from its own update panics; what the window is asked goes in by `Sends`" },
     { path = "gpui::Context::weak_entity", reason = "updating the window with it from its own update panics; what the window is asked goes in by `Sends`" },

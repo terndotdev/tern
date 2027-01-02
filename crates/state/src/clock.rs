@@ -6,8 +6,7 @@ const SECOND: Duration = Duration::from_secs(1);
 const HALF_MINUTE: Duration = Duration::from_secs(30);
 
 /// What on screen counts the seconds, besides the threads at work. The window
-/// tells it for as long as the parts it is read from are not in the state, and
-/// each goes as its part comes.
+/// tells it, as whether the thread panel shows goes by its layout too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Counts {
     /// The thread panel says how many seconds ago the providers' limits were

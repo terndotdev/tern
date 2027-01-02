@@ -17,9 +17,9 @@ use tern_l10n::Locale;
 use tern_protocol::ids::{MessageId, RunId, ThreadId, TurnItemId};
 use tern_protocol::thread::{CommandOutputFrame, ThreadHistoryPage, ThreadStreamItem, TurnItem};
 
+use crate::desk::shown_title;
 use crate::prefs::{self, Prefs};
 use crate::state::{OpenTalk, Sought, Starts, StreamId, TalkAsk};
-use crate::workspace::shown_title;
 use tern_connections_view::folder_change;
 use tern_conversation_view::text::t;
 use tern_preview_view::pages::Pages;

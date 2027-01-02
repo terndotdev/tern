@@ -1,0 +1,1379 @@
+//! The main window: the thread list beside the selected thread.
+
+use gpui_kit::base::actions::{Cancel, Confirm};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::*;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use jiff::Timestamp;
+use tern_composer::new_thread;
+use tern_composer::relocate;
+use tern_connections::form::{Form, Step};
+use tern_connections::node::NoNode;
+use tern_connections::servers::{ServerKey, ServerProject, ServerRun, ServerThread, Servers};
+use tern_connections::{folders, local_server, project, saved};
+use tern_connections_view::connect::{Fields, add_server, render_connect};
+use tern_connections_view::folder_change;
+use tern_connections_view::local::add_local_on_launch;
+use tern_connections_view::presence::Watcher;
+use tern_connections_view::text::t as servers_text;
+use tern_conversation::file_links::{self, OpenWith};
+use tern_conversation::file_open::{self, MediaKind};
+use tern_conversation_view::text::t as conversation_text;
+use tern_core::command::{Attempt, Refused};
+use tern_core::shell::Shelves;
+use tern_core::{Endpoint, Shell, command};
+use tern_git::changes::Scope;
+use tern_git_view::branch_toolbar::BranchToolbar;
+use tern_notifications::present::DismissToasts;
+use tern_notifications_view::mutes;
+use tern_notifications_view::{notify, toast};
+use tern_panel_view::docks::{self as panel_docks, DockResize, Docks};
+use tern_panel_view::placement::PanelMode;
+use tern_protocol::command::Command;
+use tern_protocol::device::DeviceServiceState;
+use tern_protocol::ids::{MessageId, ProjectId, RunId, ThreadId};
+use tern_protocol::project::ProjectMutation;
+use tern_protocol::server::{ServerConfig, SettingsPatch};
+use tern_protocol::shell::ModelSelection;
+use tern_protocol::shell::ThreadShell;
+use tern_protocol::thread_links::{self, ThreadLink};
+use tern_providers::models::{self, ModelChoice, OptionValue};
+use tern_providers::usage_limits;
+use tern_providers_view::content::Content as ProvidersContent;
+use tern_providers_view::model_picker::ModelPicker;
+use tern_scheduled_view::content::Content as Tasks;
+use tern_scheduled_view::host::ScheduledState;
+use tern_scheduled_view::step_bar;
+use tern_scheduled_view::workflows::text::t as workflows_text;
+use tern_sidebar::awaited::Origin;
+use tern_sidebar::command as sidebar_command;
+use tern_sidebar::{ShellSidebar as _, pin_order};
+use tern_sidebar_view::edge::SidebarResize;
+use tern_sidebar_view::list::SidebarList;
+
+use crate::l10n::{self, t};
+use crate::pane_view::{CommandCatalog, GUTTER, PaneView, ToHear, column_width, in_lane};
+use crate::prefs;
+use crate::settings_page::{SettingsEvent, SettingsPage};
+use crate::state::{
+    self, AnswerAsk, Ask, DevicesChange, EditAsk, Failure, Input, Launch, Layer, ListingKind,
+    OpeningFile, PageChange, Pane, PanelChange, Picker, PlaceId, ProjectMoved, Reply, SaveChange,
+    SendAsk, ServerId, ServerStatus, SidebarChange, SidebarPrefs, State, SubagentChange, TalkAsk,
+    TalkChange, TalkFailure, Target,
+};
+use crate::{
+    AddServer, CopyPullRequestNumber, FindInThread, FindThread, FloatScreen, NewThread,
+    NewThreadWithoutProject, NextThread, OpenIssues, OpenPullRequestInNewThread, OpenPullRequests,
+    OpenUsage, OpenWorkflows, PreviousThread, RegenerateTitle, RenameThread, StashChanges,
+    SteerQueued, ToggleBranchPicker, ToggleChanges, ToggleDevices, ToggleDocker, ToggleModePicker,
+    ToggleModelPicker, TogglePin, ToggleProjectSearch, TogglePullRequest, ToggleSettle,
+    ToggleSidebar, ToggleSourceControl, ToggleSuggestions, ToggleThreadPanel,
+    ToggleWorkspacePicker, UndoThreadAction, UsePreviousWorktree,
+};
+use tern_backend::{Backend, ConnectionStatus, Event, Sink};
+use tern_conversation_view::file_panel::{self, FilePanel};
+use tern_devices_view::device_panel::{DeviceInput, DevicePanel};
+use tern_git_view::changes_panel::{ChangesEvent, ChangesPanel};
+use tern_git_view::text::t as git_text;
+use tern_search_view::{ToggleCommandPalette, ToggleFilePicker};
+use tern_sidebar_interface::{
+    JumpToThread1, JumpToThread2, JumpToThread3, JumpToThread4, JumpToThread5, JumpToThread6,
+    JumpToThread7, JumpToThread8, JumpToThread9,
+};
+use tern_sidebar_view::text::t as sidebar_text;
+use tern_terminal_view::{
+    CloseTerminal, NewTerminal, NextTerminal, PreviousTerminal, ToggleTerminal,
+};
+use tern_ui::look::{self, Lucide};
+use tern_ui::resize::on_release;
+use tern_ui::text;
+
+mod accounts;
+mod alerts;
+pub(crate) mod app_menu;
+mod archive_page;
+mod claude_install;
+mod claude_sdk;
+pub(crate) mod composers;
+mod composition;
+mod connect;
+mod crash_reports;
+mod devices;
+mod dialogs;
+mod docker;
+mod docks;
+mod door;
+mod events;
+mod failures;
+mod file_refresh;
+mod file_saves;
+pub(crate) mod files;
+mod find;
+mod from_app;
+mod git;
+mod git_actions;
+mod git_status;
+mod launcher;
+mod limits;
+pub(crate) mod listings;
+#[cfg(target_os = "macos")]
+mod mac_app;
+mod mcp_sign_in;
+mod menus;
+pub(crate) mod mini_player;
+mod model_options;
+mod model_picker;
+mod new_subagent;
+mod no_project;
+mod node_lock;
+mod open_files;
+mod open_in_editor;
+mod own_panel;
+mod pages;
+mod palette;
+mod panel_agents;
+mod panes;
+mod perf;
+mod performance;
+mod preview_agents;
+mod previews;
+mod project_folder;
+mod project_search;
+mod providers;
+mod pull_requests;
+mod queue;
+mod right_panel;
+mod route;
+mod run;
+mod scheduled;
+mod selection;
+mod server_settings;
+mod settings;
+mod side_chat;
+mod sidebar;
+mod stash;
+mod subagent_tabs;
+mod terminals;
+#[cfg(test)]
+mod test_support;
+pub(crate) mod text_selection;
+mod thread_commands;
+mod thread_panel;
+mod threads;
+mod title_bar;
+mod unsaved;
+mod usage;
+mod watches;
+mod workflows;
+pub(crate) use workflows::shown_title;
+
+use crate::stage::{self, Chrome, Conversations, Modals, PageView, Pickers, Stage};
+use door::Door;
+use events::{Channel, Incoming};
+use menus::FileAction;
+use run::{Run, Runs};
+use tern_git::status_reads::Reread;
+use text_selection::{TextPane, without_text};
+
+/// The desk's key context, for shortcuts a focused field should win.
+pub const CONTEXT: &str = "Desk";
+pub use file_saves::{finish_file_saves, leave_without_window};
+pub use from_app::{FromApp, hears};
+pub use mcp_sign_in::McpSignIns;
+pub(crate) use sidebar::RENAME_CONTEXT;
+pub use tern_connections_view::front::finish_fronts;
+
+/// What a server that sent nothing yet holds.
+static NOTHING_YET: std::sync::LazyLock<(Shell, DeviceServiceState)> =
+    std::sync::LazyLock::new(Default::default);
+
+pub struct Desk {
+    /// What the window knows (docs/state.md).
+    state: State,
+    /// What the views were last given of it.
+    shown: crate::state::Shown,
+    /// Where the window was as it was drawn last, which is what the user sees and asks
+    /// something of.
+    place: PlaceId,
+    /// When the state looks again, and the task that waits for it.
+    wake: Option<(std::time::Instant, Task<()>)>,
+    /// What the window needs GPUI for.
+    stage: Stage,
+    /// How a task reaches the window.
+    door: Door,
+    /// What runs for each server it follows.
+    runs: Runs,
+}
+
+impl Desk {
+    pub fn new(saved: saved::Saved, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        tern_notifications_view::notify::attach_main_window(window);
+        let locale = text::locale(cx);
+        let connect_fields = Fields::new(locale, window, cx);
+        let door = Door::new(window, cx);
+        let asks = |pane| door.sending(move |ask| (pane, ask), Self::take_ask, cx);
+        let (asks, beside_asks) = (asks(Pane::Main), asks(Pane::Beside));
+        let provider_asks = providers::asks(&door, cx);
+        let providers = cx.new(|_| ProvidersContent::new(provider_asks));
+        let tasks = cx.new(|_| Tasks::new(scheduled::pick_model));
+        let usage = usage::content(&door, cx);
+        let usage = cx.new(|_| usage);
+        let listing = listings::content(&door, cx);
+        let listing = cx.new(|_| listing);
+        let given = server_settings::given(&door, cx);
+        let given = cx.new(|_| given);
+        let links = Self::link_items(cx);
+        let pane_view = cx.new(|cx| PaneView::new(asks, &providers, &tasks, links, window, cx));
+        let workspace_opened = settings::picker_opened(Picker::Workspace, cx);
+        let branches =
+            cx.new(|cx| BranchToolbar::new(std::rc::Rc::new(workspace_opened), window, cx));
+        let mut model_picker =
+            |anchor, cx: &mut Context<Self>| cx.new(|cx| ModelPicker::new(anchor, window, cx));
+        let (model, beside_model) = (
+            model_picker(Anchor::BottomRight, cx),
+            model_picker(Anchor::BottomRight, cx),
+        );
+        // Below its button in the panel, so what is said above it of the step stays in view.
+        let step_agent = model_picker(Anchor::TopLeft, cx);
+        let focus_handle = cx.focus_handle();
+        focus_handle.focus(window, cx);
+        let saved_panels = prefs::get(cx).panels;
+        let panel_launcher =
+            cx.new(|cx| launcher::Launcher::new(launcher::Style::Empty, launcher::label, cx));
+        let add_menu =
+            cx.new(|cx| launcher::Launcher::new(launcher::Style::Menu, launcher::label, cx));
+        let launcher_events = [&panel_launcher, &add_menu].map(|launcher| {
+            cx.subscribe_in(
+                launcher,
+                window,
+                |this, _, open: &launcher::Open, window, cx| this.open_surface(open.0, window, cx),
+            )
+        });
+        let search = cx
+            .new(|cx| InputState::new(window, cx).placeholder(sidebar_text(cx).search_placeholder));
+        let language_changes = cx.observe_global_in::<prefs::Prefs>(window, |this, window, cx| {
+            let options = prefs::get(cx).model_options;
+            this.take(Input::ModelOptions(options), cx);
+            let set = state::AccountChange::Set(accounts::prefs_now(cx));
+            this.take(accounts::input(set), cx);
+            let panels = own_panel::prefs_of(&prefs::get(cx));
+            this.change_panels(PanelChange::Prefs(panels), cx);
+            this.change_saves(SaveChange::AutoSave(prefs::auto_save(cx)), cx);
+            let auto_float = DevicesChange::AutoFloat(prefs::get(cx).auto_float);
+            this.change_devices(auto_float, cx);
+            this.follow_sidebar_prefs(cx);
+            this.relocalize(window, cx);
+            tern_connections_view::front::front_settings_changed(cx);
+            // Such as the thread panel pinned or unpinned.
+            cx.notify();
+        });
+        let search_changes = cx.subscribe(&search, |this, search, event, cx| {
+            if let InputEvent::Change = event {
+                let query = search.read(cx).value().to_string();
+                this.change_sidebar(SidebarChange::Search(query), cx);
+            }
+        });
+        // The text that an input method composes has no event of its own.
+        let search_composing = cx.observe(&search, |this, search, cx| {
+            let query = search.read(cx).value();
+            if query != this.state.sidebar_query() {
+                this.change_sidebar(SidebarChange::Composing(query.to_string()), cx);
+            }
+        });
+        // The side chat pane's conversation, in the panel beside the thread.
+        let links = Self::link_items(cx);
+        let side_view = cx.new(|cx| {
+            let mut view = PaneView::new(beside_asks, &providers, &tasks, links, window, cx);
+            view.set_side_pane(cx);
+            view
+        });
+        let main_changes = cx.observe(&pane_view, |this, _, cx| {
+            this.show_turns(cx);
+            this.reread_trees(cx);
+        });
+        // Desktop delivery can finish after the shell update drew the sidebar.
+        let unseen_changes = cx.observe_global::<notify::Unseen>(|this, cx| {
+            let unseen = notify::all_unseen(cx);
+            if unseen != *this.state.unseen_alerts() {
+                this.take(Input::Unseen(unseen), cx);
+            }
+        });
+        let mute_changes = mutes::observe(cx, |this: &mut Self, cx| {
+            let muted = mutes::all(cx);
+            this.take(Input::Muted(muted), cx);
+        });
+        let update_ends = cx.observe_self(Self::show);
+        let window_activation = cx.observe_window_activation(window, |this, window, cx| {
+            let was_active = this.state.window_active();
+            this.take(Input::Activated(window.is_window_active()), cx);
+            if !this.state.window_active() {
+                this.close_app_menu(window, cx);
+                // A drag whose release went to another window ends here.
+                this.end_player_drag(cx);
+                tern_ui::hover_card::dismiss_window(window, cx);
+                this.leave_thread_card(window, cx);
+            }
+            if this.state.window_active() {
+                // X11 may say again that the window at the front has the
+                // keyboard, while the user is composing.
+                if !was_active {
+                    composition::keep_left_behind(window, cx);
+                    // The user may have installed Node meanwhile.
+                    tern_connections_view::front::look_again(this, cx);
+                }
+                notify::refresh_permission(cx);
+                // Work outside tern, such as a branch switched in a terminal, shows on
+                // return. The state has the status read again by itself.
+                if prefs::get(cx).sidebar.shows_branches() {
+                    this.read_sidebar_branches(Reread::Always, cx);
+                } else if this.state.listing().is_some() {
+                    this.refresh_worktree_branches(Reread::Always, cx);
+                }
+                cx.notify();
+            }
+        });
+        let focus_lost = cx.on_focus_lost(window, Self::focus_was_lost);
+        let launch = Launch {
+            locale,
+            active: window.is_window_active(),
+            drawer_was_open: saved_panels.terminal.mode != PanelMode::Collapsed,
+            thread_panel_open: prefs::get(cx).thread_panel_pinned,
+            panel: own_panel::prefs_of(&prefs::get(cx)),
+            auto_save: prefs::auto_save(cx),
+            model_options: prefs::get(cx).model_options,
+            computer: Some(state::Computer {
+                claude_homes: accounts::homes_here(),
+                accounts: accounts::prefs_now(cx),
+            }),
+            muted: mutes::all(cx),
+            unseen: notify::all_unseen(cx),
+            sidebar: sidebar::prefs_now(cx),
+            auto_float: prefs::get(cx).auto_float,
+        };
+        let player = mini_player::Player::new(pane_view.read(cx).composer().read(cx).bounds());
+        let state = State::new(launch, cx.background_executor().now());
+        let mut this = Self {
+            shown: state.shown(),
+            place: state.place(),
+            state,
+            wake: None,
+            stage: Stage {
+                chrome: Chrome {
+                    focus_handle,
+                    presence: Watcher::new(window, cx, |this: &Self| &this.stage.chrome.presence),
+                    connect_fields,
+                    sidebar: stage::Sidebar {
+                        list: SidebarList::default(),
+                        search,
+                        focus: cx.focus_handle(),
+                        dragged_width: None,
+                        _search_changes: [search_changes, search_composing],
+                    },
+                    thread_card: thread_panel::card(&door, cx),
+                    docks: Docks::default(),
+                    app_menu: None,
+                    text_panes: Default::default(),
+                    _alert_changes: [unseen_changes, mute_changes],
+                    _window_activation: window_activation,
+                    _language_changes: language_changes,
+                    _focus_lost: focus_lost,
+                    _update_ends: update_ends,
+                },
+                conversations: Conversations {
+                    main: pane_view,
+                    beside: side_view,
+                    askers: Default::default(),
+                    at: [None, None],
+                    pictures: stage::Pictures::none(),
+                    area: Default::default(),
+                    _main_changes: main_changes,
+                },
+                pages: stage::Pages::new(providers, tasks, usage, listing, given, cx),
+                pickers: Pickers {
+                    branches,
+                    model,
+                    beside_model,
+                    step_agent,
+                    mode_focus: cx.focus_handle(),
+                    focus_before: None,
+                },
+                panels: stage::Panels::new(
+                    panel_launcher,
+                    add_menu,
+                    launcher_events,
+                    cx.focus_handle(),
+                    cx.focus_handle(),
+                ),
+                devices: stage::Devices::new(player),
+                terminals: stage::Terminals::new(),
+                git_cli: Default::default(),
+                modals: Modals::new(cx),
+            },
+            door,
+            runs: Runs::new([
+                limits::watch_claude_sign_in(cx),
+                limits::watch_google_sign_in(cx),
+            ]),
+        };
+        for endpoint in saved.endpoints {
+            this.follow(endpoint, cx);
+        }
+        // A later server may have started after the first one failed.
+        if !this.servers().is_empty()
+            && let Some(error) = this.state.connect_form().error().map(str::to_owned)
+        {
+            this.take(Input::ConnectForm(Step::Say(None)), cx);
+            this.say(error, cx);
+        }
+        let active = saved
+            .active
+            .map(ServerKey)
+            .filter(|key| this.servers().contains(key))
+            .or_else(|| this.servers().keys().next().cloned());
+        if let Some(active) = active {
+            this.switch_to(&active, cx);
+        }
+        if let Some(error) = saved.error {
+            let error = (tern_connections_view::text::text(locale).session_unreadable)(&error.0);
+            this.connection_error(error, cx);
+        }
+        add_local_on_launch(&mut this, cx);
+        this.load_claude_accounts(cx);
+        // That they are being read is nothing new for `show`.
+        this.show_accounts(cx);
+        this.show(cx);
+        this
+    }
+
+    /// Every server tern follows. The active one is the one the window works on:
+    /// the thread on screen, the pickers and the shortcuts are its.
+    fn servers(&self) -> &Servers<state::Server> {
+        self.state.servers()
+    }
+
+    /// The shell of the active server.
+    fn shell(&self) -> &Shell {
+        active_shell(&self.state)
+    }
+
+    /// The active server's providers, or none before its config arrives.
+    fn providers(&self) -> &[tern_protocol::server::ServerProvider] {
+        self.server_config()
+            .map_or(&[], |config| config.providers.as_slice())
+    }
+
+    fn server_config(&self) -> Option<&ServerConfig> {
+        self.servers().active().and_then(|server| server.config())
+    }
+
+    /// The backend of the active server, or `None` when there is none.
+    fn backend(&self) -> Option<&Backend> {
+        Some(&self.active_run()?.backend)
+    }
+
+    /// The backend of the server at `key` while tern is connected to it.
+    fn connected_backend(&self, key: &ServerKey) -> Option<&Backend> {
+        let server = self.servers().get(key)?;
+        let run = self.runs.of(server).filter(|_| server.is_connected())?;
+        Some(&run.backend)
+    }
+
+    /// Whether tern is connected to the active server.
+    fn is_connected(&self) -> bool {
+        let active = self.servers().active();
+        active.is_some_and(state::Server::is_connected)
+    }
+
+    /// The active server's devices and which thread has which open, none while it said
+    /// nothing of them.
+    fn device_state(&self) -> &DeviceServiceState {
+        self.state.devices().unwrap_or(&NOTHING_YET.1)
+    }
+
+    /// The id of the active server's machine, which a thread reference names.
+    fn environment(&self) -> Option<&str> {
+        let config = self.servers().active()?.config()?;
+        Some(config.environment.as_ref()?.environment_id.as_str())
+    }
+
+    /// Redraws in the language the setting names, when it changed.
+    fn relocalize(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let locale = text::locale(cx);
+        if locale == self.state.locale() {
+            return;
+        }
+        self.take(Input::Language(locale), cx);
+        let fields = &self.stage.chrome.connect_fields;
+        fields.relocalize(locale, window, cx);
+        self.stage.chrome.sidebar.search.update(cx, |input, cx| {
+            input.set_placeholder(sidebar_text(cx).search_placeholder, window, cx)
+        });
+        self.stage
+            .pickers
+            .branches
+            .update(cx, |branches, cx| branches.relocalize(window, cx));
+        for picker in [
+            &self.stage.pickers.model,
+            &self.stage.pickers.beside_model,
+            &self.stage.pickers.step_agent,
+        ] {
+            picker.update(cx, |picker, cx| picker.relocalize(locale, window, cx));
+        }
+        // The one beside the thread shows its side chat, a subagent of it or
+        // the new subagent it starts.
+        for view in [
+            &self.stage.conversations.main,
+            &self.stage.conversations.beside,
+        ] {
+            view.update(cx, |view, cx| view.relocalize(locale, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// Starts following `endpoint`'s server beside the others, and makes it
+    /// the active one.
+    /// Pairing again with the server on screen replaces its connection and
+    /// closes the panels, so it asks first about their edits not saved.
+    fn connect(&mut self, endpoint: Endpoint, cx: &mut Context<Self>) {
+        let again = self
+            .servers()
+            .is_active(&ServerKey(endpoint.origin.clone()));
+        let unsaved = if again {
+            self.state.unsaved_shown()
+        } else {
+            Vec::new()
+        };
+        self.ask_unsaved(
+            unsaved,
+            move |this, cx| {
+                if let Some(key) = this.follow(endpoint, cx) {
+                    this.switch_server(key, |_, _| {}, cx);
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Says that a server cannot be reached, after what was said of another: on the
+    /// connect form while that shows, else as a notice.
+    fn connection_error(&mut self, error: String, cx: &mut Context<Self>) {
+        let on_form = self.servers().is_empty();
+        let previous = match on_form {
+            true => self.state.connect_form().error(),
+            false => self.state.notice().map(|notice| notice.says.as_str()),
+        };
+        let error = match previous {
+            Some(previous) if previous != error => format!("{previous} {error}"),
+            _ => error,
+        };
+        if on_form {
+            self.take(Input::ConnectForm(Step::Say(Some(error))), cx);
+        } else {
+            self.say(error, cx);
+        }
+    }
+
+    /// Starts following `endpoint`'s server beside the others, in place of
+    /// one at the same origin.
+    fn follow(&mut self, endpoint: Endpoint, cx: &mut Context<Self>) -> Option<ServerKey> {
+        let key = ServerKey(endpoint.origin.clone());
+        let token = endpoint.bearer_token.clone();
+        let channel = tokio::sync::mpsc::unbounded_channel();
+        let started = Backend::start(
+            endpoint,
+            || tern_connections_view::front::route(key.origin(), cx),
+            self.stage.chrome.presence.presence.subscribe(),
+            Sink::new(&channel.0, |event| Incoming::Backend(Box::new(event))),
+        );
+        self.finish_start(key, token, started.map(|backend| (backend, channel)), cx)
+    }
+
+    fn finish_start(
+        &mut self,
+        key: ServerKey,
+        token: String,
+        started: std::io::Result<(Backend, Channel)>,
+        cx: &mut Context<Self>,
+    ) -> Option<ServerKey> {
+        let Ok((backend, (to, mut events))) = started else {
+            self.connection_error(l10n::strings(self.state.locale()).backend_failed.into(), cx);
+            cx.notify();
+            return None;
+        };
+        if self.servers().is_active(&key) {
+            // Paired again: what the old session showed goes with it.
+            self.take(Input::ServerLeft, cx);
+        }
+        tern_devices::server::follow_state(&backend, Sink::new(&to, Incoming::Device));
+        #[cfg(target_os = "macos")]
+        self.follow_mac_app(&key, &backend, Sink::new(&to, Incoming::MacApp), cx);
+        tern_terminal::server::follow(&backend, Sink::new(&to, Incoming::Terminal));
+        tern_preview::discovery::follow(&backend, Sink::new(&to, Incoming::Preview));
+        tern_preview::automation::follow(
+            &backend,
+            Sink::new(&to, |item| Incoming::PreviewRequest {
+                item,
+                came: std::time::Instant::now(),
+            }),
+        );
+        let (id, door) = (ServerId::fresh(), self.door.clone());
+        let follow = cx.spawn(async move |this, cx| {
+            // The events that wait together are applied in one update, and
+            // the conversation rebuilds its rows once after them instead of
+            // once per stream item. The limit keeps a flood from holding off
+            // the next frame.
+            const BATCH: usize = 256;
+            let mut batch = Vec::with_capacity(BATCH);
+            while events.recv_many(&mut batch, BATCH).await > 0 {
+                let taken = door.enter(&this, cx, |this, cx| {
+                    for incoming in batch.drain(..) {
+                        this.take_in(id, incoming, cx);
+                    }
+                    this.flush_rows(cx);
+                    this.show(cx);
+                });
+                if taken.await.is_none() {
+                    // The window is gone. Dropping `events` stops the backend.
+                    break;
+                }
+            }
+        });
+        self.runs.insert(id, Run::new(backend, follow));
+        // A server it replaces stops as its backend and events drop.
+        let followed = Input::ServerFollowed {
+            key: key.clone(),
+            id,
+            token,
+        };
+        self.take(followed, cx);
+        self.follow_node_lock(cx);
+        cx.notify();
+        Some(key)
+    }
+
+    /// Makes `key` the server the window works on.
+    pub(super) fn switch_to(&mut self, key: &ServerKey, cx: &mut Context<Self>) {
+        self.take(Input::ServerLeft, cx);
+        if self.servers().contains(key) {
+            self.take(Input::ServerShown(key.clone()), cx);
+            saved::set_active(key.origin());
+        }
+    }
+
+    /// Has the rest of the window follow as it came to another server
+    /// ([`Effect::ServerCame`](state::Effect)).
+    fn server_came(&mut self, cx: &mut Context<Self>) {
+        self.apply_config(cx);
+        self.show_workflows_anew(cx);
+    }
+
+    /// Takes in what the active server can run.
+    fn apply_config(&mut self, cx: &mut Context<Self>) {
+        let settings = self
+            .servers()
+            .active()
+            .and_then(|server| server.config())
+            .map(|config| config.settings.clone());
+        self.show_settings(settings, cx);
+    }
+
+    /// Stops following the server at `key` and forgets what it sent.
+    fn drop_server(&mut self, key: &ServerKey, cx: &mut Context<Self>) {
+        let active = self.servers().is_active(key);
+        if active {
+            self.take(Input::ServerLeft, cx);
+        }
+        // Its backend and events go with it, which stops its thread once a file that is
+        // being written is. Edits that are not saved then are told of.
+        self.take(Input::ServerDropped(key.clone()), cx);
+        // The Usage page no longer lists it.
+        self.refresh_usage(key, cx);
+        alerts::dismiss(&[DismissToasts::Server(key.0.clone())], cx);
+        if active && let Some(next) = self.servers().active_key() {
+            saved::set_active(next.origin());
+        }
+        self.follow_node_lock(cx);
+        cx.notify();
+    }
+
+    /// Moves focus to the sidebar's thread search.
+    fn focus_thread_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hide_sidebar(false, cx);
+        self.leave_page(cx);
+        self.stage
+            .chrome
+            .sidebar
+            .search
+            .focus_handle(cx)
+            .focus(window, cx);
+        cx.notify();
+    }
+
+    /// Opens a new thread in a project of any server, making its server the
+    /// active one, as upstream starts a thread where its project is.
+    pub(super) fn new_thread_on(&mut self, project: ServerProject, cx: &mut Context<Self>) {
+        let ServerProject { server, id } = project;
+        self.switch_server(server, move |this, cx| this.new_thread(id, cx), cx);
+    }
+
+    /// Opens the thread or the workflow run a clicked notification names, on
+    /// its server, if that still has it. Old macOS notifications named only
+    /// the thread.
+    pub fn open_notified(&mut self, identifier: &str, cx: &mut Context<Self>) -> bool {
+        if self.state.lock_reason().is_some() {
+            // The start screen, which says why it cannot open, is what there
+            // is to see.
+            return true;
+        }
+        if let Some(run) = ServerRun::from_key(identifier) {
+            return self.open_notified_run(run, cx);
+        }
+        let thread = ServerThread::from_key(identifier);
+        #[cfg(target_os = "macos")]
+        let thread = thread.or_else(|| {
+            let server = self.servers().active_key()?.clone();
+            Some(ServerThread::new(server, ThreadId(identifier.to_owned())))
+        });
+        let Some(thread) = thread else {
+            return false;
+        };
+        let listed = self
+            .servers()
+            .get(&thread.server)
+            .is_some_and(|server| server.shell().threads.iter().any(|row| row.id == thread.id));
+        if !listed {
+            return self.open_unlisted_worker(thread, cx);
+        }
+        // A server switch may wait for the user to save edits or be
+        // cancelled. Only the successful switch consumes the notification.
+        self.switch_server(
+            thread.server,
+            move |this, cx| {
+                if this.shell().threads.iter().any(|row| row.id == thread.id) {
+                    this.change_pages(PageChange::Close(Layer::Settings), cx);
+                    // The step of a run has its place in their list alone.
+                    let open =
+                        |this: &mut Self, cx: &mut Context<Self>| this.select(Some(thread.id), cx);
+                    this.open_beside_workflows(open, cx);
+                    this.opened_alert(cx);
+                }
+            },
+            cx,
+        );
+        true
+    }
+
+    /// Opens what a toast of the key `identifier` is about.
+    pub fn open_toast(&mut self, identifier: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open_notified(identifier, cx) {
+            self.close_usage(window, cx);
+            self.stage.chrome.focus_handle.focus(window, cx);
+            if !window.is_window_active() {
+                window.activate_window();
+            }
+        }
+    }
+
+    /// How "Add project" picks a folder on the active server.
+    fn folder_picker(&self) -> folders::Picker {
+        // A debug build can list a local server's folders as a remote one's.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("TERN_FOLDER_BROWSER").is_some() {
+            return folders::Picker::Server;
+        }
+        self.servers()
+            .active_key()
+            .map_or(folders::Picker::Finder, |key| folders::picker(key.origin()))
+    }
+
+    /// Shows the settings in place of the sidebar and the thread, unless
+    /// they are already shown.
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.open_layer(Layer::Settings, window, cx) else {
+            return;
+        };
+        self.surround_settings(cx);
+        let given = self.stage.pages.given.clone();
+        let shown = self.state.settings_page().cloned();
+        given.update(cx, |given, _| given.show_page(shown));
+        let providers = self.stage.pages.providers.clone();
+        let tasks = self.stage.pages.tasks.clone();
+        let backup = self.stage.pages.backup.clone();
+        let page = cx.new(|cx| SettingsPage::new(given, providers, tasks, backup, window, cx));
+        let closes = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
+            SettingsEvent::Close => this.close_settings(window, cx),
+        });
+        page.update(cx, |page, cx| page.focus(window, cx));
+        self.stage
+            .pages
+            .insert(id, PageView::Settings(page, closes));
+    }
+
+    fn open_project_thread_defaults(
+        &mut self,
+        project: ServerProject,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.servers().is_active(&project.server) {
+            return;
+        }
+        self.open_settings(window, cx);
+        if let Some(page) = self.stage.pages.settings() {
+            page.update(cx, |page, cx| {
+                page.show_project_thread_defaults(project, window, cx)
+            });
+        }
+    }
+
+    /// Goes back from the settings to where the user was.
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_layer(Layer::Settings, window, cx);
+    }
+
+    /// The folder the selected thread works in: its worktree, else its
+    /// project's folder.
+    fn thread_folder(&self) -> Option<String> {
+        let thread = self.selected_thread()?;
+        tern_core::menus::thread_folder(thread, &self.shell().projects).map(str::to_owned)
+    }
+
+    /// Opens a link from the conversation: a thread an agent linked to in
+    /// tern, a web page where the user chose to open links, an HTML file where
+    /// the user chose to open those, any other file where the user chose to
+    /// open files. Any other link, such as `mailto:`, goes to the system.
+    /// `other_way`, for a shift-click, opens a web page or an HTML file the
+    /// other way from the user's choice, for that click only; links to
+    /// threads and other files open as they always do.
+    pub fn open_link(
+        &mut self,
+        href: &str,
+        other_way: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if thread_links::scheme_len(href.trim_start().as_bytes()).is_some() {
+            if let Some(link) = thread_links::parse(href) {
+                self.open_thread_link(link, window, cx);
+            } else {
+                self.fail(conversation_text(cx).thread_link_not_found, cx);
+                cx.notify();
+            }
+            return;
+        }
+        let folder = self.thread_folder();
+        let Some(link) = file_links::parse(href, folder.as_deref()) else {
+            let tab = prefs::get(cx).open_links_with.tab_for_click(
+                href,
+                other_way,
+                tern_preview_view::host::SUPPORTED,
+            );
+            match tab {
+                Some(page) => self.open_in_preview(page, window, cx),
+                None => cx.open_url(href),
+            }
+            return;
+        };
+        if file_open::media_kind(&link.path) == Some(MediaKind::Html) {
+            return self.open_html_link(link, folder, other_way, window, cx);
+        }
+        let path = std::path::Path::new(&link.path);
+        match prefs::get(cx).open_files_with.for_file(path.exists()) {
+            OpenWith::Tern => self.open_in_tern(link, folder, window, cx),
+            OpenWith::DefaultApp => cx.open_with_system(path),
+            OpenWith::Finder => cx.reveal_path(path),
+            OpenWith::Browser => file_panel::open_in_browser(path, window, cx),
+        }
+    }
+
+    /// Opens the thread a link names, on its server, or says it could not
+    /// find it. A link that names a machine opens the thread on the server
+    /// that runs there. When no server tern follows names that machine, or
+    /// the link names none, the thread is looked for on the active server
+    /// first, then on the others, since a thread's id names it on any of them.
+    pub(super) fn open_thread_link(
+        &mut self,
+        link: ThreadLink,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let lists = |server: &state::Server| {
+            server
+                .shell()
+                .threads
+                .iter()
+                .any(|row| row.id == link.thread)
+        };
+        let on_machine = link.environment.as_deref().and_then(|environment| {
+            self.servers().iter().find(|(_, server)| {
+                server
+                    .config()
+                    .and_then(|config| config.environment.as_ref())
+                    .is_some_and(|named| named.environment_id == environment)
+            })
+        });
+        let server = match on_machine {
+            Some((key, server)) => lists(server).then(|| key.clone()),
+            None => self
+                .servers()
+                .active_key()
+                .filter(|key| self.servers().get(key).is_some_and(lists))
+                .or_else(|| {
+                    self.servers()
+                        .iter()
+                        .find(|(_, server)| lists(server))
+                        .map(|(key, _)| key)
+                })
+                .cloned(),
+        };
+        let Some(server) = server else {
+            self.fail(conversation_text(cx).thread_link_not_found, cx);
+            cx.notify();
+            return;
+        };
+        // The settings and the archive make way for it.
+        self.change_pages(PageChange::Close(Layer::Settings), cx);
+        self.stage.chrome.focus_handle.focus(window, cx);
+        self.select_on(ServerThread::new(server, link.thread), cx);
+    }
+
+    fn selected_thread(&self) -> Option<&ThreadShell> {
+        self.state.selected_thread()
+    }
+
+    /// The thread's conversation, with what it has open over the window. It is
+    /// drawn from its cache unless something that it shows changed, or its place
+    /// did, so nothing that moves beside it has its rows laid out again. What of
+    /// it only the window hears of, [`Self::show`] tells it.
+    fn render_main_pane(&self) -> impl IntoElement + use<> {
+        let view = self.stage.conversations.main.clone();
+        div()
+            .flex_1()
+            .min_h_0()
+            .child(view.cached(StyleRefinement::default().size_full()))
+            .child(self.stage.modals.over(Pane::Main).clone())
+    }
+
+    fn render_main(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let main = v_flex().flex_1().min_w_0().h_full();
+        if self.servers().is_empty() {
+            // The form narrows with the pane and keeps a margin from the
+            // sidebar and the panel beside it, never drawing over them.
+            return main
+                .items_center()
+                .justify_center()
+                .px_6()
+                .overflow_hidden()
+                .child(render_connect(self, self.left_unsaved(cx), cx));
+        }
+        if let Some(project) = self.state.draft().and_then(|draft| {
+            self.shell()
+                .projects
+                .iter()
+                .find(|project| &project.id == draft)
+        }) {
+            let _ = project;
+            return main
+                .child(self.render_main_pane())
+                .children(self.render_git_line(cx).map(|line| in_column(line, cx)));
+        }
+        if self.selected_thread().is_some() || self.state.unlisted_title().is_some() {
+            let step_bar = self.render_step_bar(cx);
+            // The pane starts at the window's top, over both bars.
+            let above = match step_bar {
+                Some(_) => look::TOP_BAR_HEIGHT + step_bar::HEIGHT,
+                None => look::TOP_BAR_HEIGHT,
+            };
+            self.stage
+                .conversations
+                .main
+                .update(cx, |view, _| view.room.above = px(above));
+            return main.children(step_bar).child(self.render_main_pane());
+        }
+        let t = t(cx);
+        let shell = self.shell();
+        let (icon, message) = match self.servers().active() {
+            // Until the first snapshot lands there are no rows to choose from, and
+            // the sidebar footer already says why.
+            None => return main,
+            Some(_) if !shell.synchronized => return main,
+            Some(_) if self.has_no_projects() => return main.child(self.render_no_projects(cx)),
+            Some(_) if shell.threads.is_empty() => (Lucide::MessagesSquare, t.no_threads_yet),
+            Some(_) => (Lucide::MessagesSquare, t.select_a_thread),
+        };
+        main.child(look::empty_state(icon, message, None, cx))
+    }
+}
+
+impl Render for Desk {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.forget_left_page(window, cx);
+        // The start screen has the settings too.
+        self.surround_settings(cx);
+        if let Some(no_node) = self.state.lock_reason().cloned() {
+            return self.render_locked(&no_node, window, cx);
+        }
+        let place = self.state.place();
+        if place != self.place {
+            // Only once it is drawn: what loses the focus as the frame is worked out
+            // still speaks of the one before.
+            cx.defer_in(window, move |this, _, _| this.place = place);
+        }
+        self.leave_hidden_sidebar(window, cx);
+        self.surround_workflows(cx);
+        self.surround_usage(cx);
+        self.surround_listing(cx);
+        let show_workspace = !self.covers_thread();
+        self.remember_panel_visibility(cx);
+        self.follow_performance(cx);
+        if show_workspace && let Some(place) = self.stage.terminals.refocus.take() {
+            self.refocus_terminal(place, window, cx);
+        }
+        let tools = self
+            .tool_panel_has_room()
+            .then(|| self.render_tool_panel(window, cx))
+            .flatten();
+        let drawer = (show_workspace && self.selected_thread().is_some())
+            .then(|| self.render_terminal_drawer(cx))
+            .flatten();
+        self.place_previews(tools.is_some(), window, cx);
+        let inspector = self.render_workflow_inspector(window, cx);
+        let beside = tools.is_some() || inspector.is_some();
+        let layout = self.arrange_docks(beside, drawer.is_some(), window, cx);
+        // Only the thread's tools have tabs to put there.
+        let title_tabs = layout.title_tabs_width().filter(|_| inspector.is_none());
+        let conversation_visible = layout.fill.is_none();
+        self.rest_devices(tools.is_some(), show_workspace && conversation_visible, cx);
+        let title_bar = self.render_title_bar(title_tabs, window, cx);
+        let in_settings = self.state.is_open(Layer::Settings);
+        let sidebar = (!in_settings && !self.state.sidebar_hidden())
+            .then(|| without_text(self.render_sidebar(window, cx)));
+        let sidebar_edge = (!in_settings && !self.state.sidebar_hidden())
+            .then(|| self.render_sidebar_edge(window, cx));
+        // What the panel opened in the image viewer shows over it, also where
+        // the panel has the conversation's place and so nothing draws it.
+        let viewer = (tools.is_some() && !(show_workspace && conversation_visible))
+            .then(|| self.stage.modals.over(Pane::Main).clone());
+        // A separate window opens on the main window's display.
+        self.stage.devices.player.display = window.display(cx).map(|display| display.id());
+        let conversation = (show_workspace && conversation_visible).then(|| {
+            let main = self.render_main(cx).into_any_element();
+            let conversation = self.with_player(main, cx);
+            // The pinned thread card sits in the conversation's top right
+            // corner, and the conversation keeps room for it. Only its list
+            // goes on under the card, for its scrollbar at the edge.
+            let card = self.render_pinned_thread_card(window, cx);
+            let card_room = self.pinned_card_room(cx);
+            self.stage
+                .conversations
+                .main
+                .update(cx, |view, _| view.room.card = card_room);
+            let (area, desk) = (self.stage.conversations.area.clone(), cx.entity_id());
+            let conversation = div()
+                .relative()
+                .flex()
+                .flex_1()
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .pr(card_room)
+                        .child(conversation),
+                )
+                .child(
+                    canvas(
+                        move |bounds, _, cx| {
+                            if area.replace(bounds).size != bounds.size {
+                                tern_ui::redraw::after_frame(desk, cx);
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+                .children(card);
+            conversation.into_any_element()
+        });
+        let main = (!in_settings && !self.state.is_open(Layer::Archive)).then(|| {
+            let tools =
+                tools.map(|content| self.panel_with_header(content, title_tabs.is_some(), cx));
+            let tools = tools.or(inspector);
+            let page = self.render_workflows_page(cx);
+            let listing = self.stage.pages.listing().map(Self::render_listing);
+            let center = page.or(listing).or(conversation);
+            let center =
+                center.map(|center| self.stage.chrome.text_panes.draw(TextPane::Main, center));
+            let tools =
+                tools.map(|tools| self.stage.chrome.text_panes.draw(TextPane::Tools, tools));
+            let drawer = drawer
+                .map(|drawer| without_text(div().size_full().child(drawer)).into_any_element());
+            let (docks, change) = (&self.stage.chrome.docks, self.layout_changes(cx));
+            panel_docks::compose(docks, layout, center, tools, drawer, &change, cx)
+        });
+        v_flex()
+            .key_context(CONTEXT)
+            .on_action(cx.listener(Self::toggle_app_menu))
+            .track_focus(&self.stage.chrome.focus_handle)
+            // Before anything in the panel sees the key, as it is the
+            // shortcut's.
+            .capture_key_down(
+                cx.listener(|this, event, window, cx| this.close_tab_key_down(event, window, cx)),
+            )
+            .capture_key_down(
+                cx.listener(|this, event, window, cx| this.keep_resting_key(event, window, cx)),
+            )
+            .on_action(cx.listener(
+                |this, _: &tern_panel_view::tabs::ClosePanelTab, window, cx| {
+                    this.press_close_tab(window, cx)
+                },
+            ))
+            .child(tern_ui::hover_card::window_exit_listener(cx.listener(
+                |this, _, window, cx| this.leave_thread_card(window, cx),
+            )))
+            .child(self.stage.chrome.presence.pointer_listener())
+            .child(self.stage.chrome.text_panes.listener())
+            .on_action(cx.listener(|this, _: &NewThread, _, cx| this.new_thread_here(cx)))
+            .on_action(cx.listener(|this, _: &NewThreadWithoutProject, _, cx| {
+                this.new_thread_without_project(false, cx)
+            }))
+            .on_action(cx.listener(|this, _: &file_panel::CopyFilePath, _, cx| {
+                this.file_action(FileAction::CopyPath, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &file_panel::CopyRelativeFilePath, _, cx| {
+                    this.file_action(FileAction::CopyRelativePath, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &file_panel::CopyFilePathWithLine, _, cx| {
+                    this.file_action(FileAction::CopyPathWithLine, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &file_panel::RevealFile, _, cx| {
+                this.file_action(FileAction::Reveal, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &file_panel::OpenFileWithDefaultApp, _, cx| {
+                    this.file_action(FileAction::OpenWithDefaultApp, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &file_panel::ToggleFilePreview, window, cx| {
+                    this.toggle_file_preview(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &file_panel::OpenFileInBrowserTab, window, cx| {
+                    this.open_shown_file_in_browser_tab(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &file_panel::ToggleWordWrap, window, cx| {
+                    this.toggle_word_wrap(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &file_panel::SaveFileCopy, _, cx| this.save_file_copy(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &file_panel::OpenInEditor, _, cx| this.open_in_editor(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &file_panel::SaveFile, _, cx| this.save_active_file(cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &file_panel::OverwriteFile, _, cx| this.overwrite_file(cx)),
+            )
+            .on_action(cx.listener(|this, _: &file_panel::ReloadFile, window, cx| {
+                this.reload_file(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &file_panel::RefreshFile, window, cx| {
+                    this.refresh_file(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &AddServer, window, cx| add_server(this, window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
+                this.open_palette(window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PreviousThread, _, cx| this.step_thread(-1, cx)))
+            .on_action(cx.listener(|this, _: &NextThread, _, cx| this.step_thread(1, cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .map(|this| self.hear_thread_commands(this, cx))
+            .on_action(cx.listener(|this, _: &OpenPullRequests, window, cx| {
+                this.toggle_listing(ListingKind::Pulls, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &OpenIssues, window, cx| {
+                this.toggle_listing(ListingKind::Issues, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &OpenWorkflows, window, cx| {
+                    this.toggle_workflows(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &OpenUsage, window, cx| this.toggle_usage(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &OpenPullRequestInNewThread, window, cx| {
+                    this.open_checkout_dialog(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &JumpToThread1, _, cx| this.jump_to_thread(0, cx)))
+            .on_action(cx.listener(|this, _: &JumpToThread2, _, cx| this.jump_to_thread(1, cx)))
+            .on_action(cx.listener(|this, _: &JumpToThread3, _, cx| this.jump_to_thread(2, cx)))
+            .on_action(cx.listener(|this, _: &JumpToThread4, _, cx| this.jump_to_thread(3, cx)))
+            .on_action(cx.listener(|this, _: &JumpToThread5, _, cx| this.jump_to_thread(4, cx)))
+            .on_action(cx.listener(|this, _: &JumpToThread6, _, cx| this.jump_to_thread(5, cx)))
+            .on_action(cx.listener(|this, _: &JumpToThread7, _, cx| this.jump_to_thread(6, cx)))
+            .on_action(cx.listener(|this, _: &JumpToThread8, _, cx| this.jump_to_thread(7, cx)))
+            .on_action(cx.listener(|this, _: &JumpToThread9, _, cx| this.jump_to_thread(8, cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleSuggestions, _, cx| this.toggle_suggestions(cx)),
+            )
+            .on_action(cx.listener(|this, _: &UndoThreadAction, _, cx| {
+                this.take(Input::Undo(Timestamp::now()), cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &FindThread, window, cx| {
+                    this.focus_thread_search(window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &FindInThread, window, cx| this.find_in_thread(window, cx)),
+            )
+            // A drag on the floating player ends wherever it is let go.
+            .child(on_release(cx.listener(
+                |this, _: &mini_player::PlayerDrag, _, cx| this.end_player_drag(cx),
+            )))
+            .size_full()
+            .bg(cx.theme().background)
+            .child(title_bar)
+            .map(|this| match self.stage.pages.settings() {
+                Some(page) => this.child(div().flex_1().min_h_0().child(page.clone())),
+                None => this.child(
+                    h_flex()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        // Drags end wherever the pointer is let go, also over
+                        // a card or outside the window.
+                        .child(on_release(cx.listener(
+                            |this, drag: &DockResize, window, cx| {
+                                this.end_dock_drag(drag, window, cx)
+                            },
+                        )))
+                        .child(on_release(cx.listener(
+                            |this, _: &files::FilesPaneResize, _, cx| {
+                                this.stage.panels.files_pane_dragged = false;
+                                this.keep_files_tab(None, cx);
+                                cx.notify();
+                            },
+                        )))
+                        .child(on_release(cx.listener(
+                            |this, _: &SidebarResize, window, cx| this.end_sidebar_drag(window, cx),
+                        )))
+                        .children(sidebar)
+                        .map(|this| match self.stage.pages.archive() {
+                            Some(archive) => this.child(archive.clone()),
+                            None => this.children(main.map(|shown| {
+                                div().flex_1().min_w_0().min_h_0().h_full().child(shown)
+                            })),
+                        })
+                        .children(sidebar_edge)
+                        .on_drag_move(cx.listener(
+                            |this, event: &DragMoveEvent<DockResize>, _, cx| {
+                                this.drag_dock_edge(event, cx)
+                            },
+                        ))
+                        .on_drag_move(cx.listener(
+                            |this, event: &DragMoveEvent<files::FilesPaneResize>, _, cx| {
+                                this.drag_files_pane(event.event.position.x, cx)
+                            },
+                        ))
+                        .on_drag_move(cx.listener(
+                            |this, event: &DragMoveEvent<SidebarResize>, window, cx| {
+                                this.drag_sidebar_edge(event.event.position.x, window, cx)
+                            },
+                        ))
+                        .on_drag_move(cx.listener(
+                            |this, event: &DragMoveEvent<mini_player::PlayerDrag>, _, cx| {
+                                this.drag_player(event.event.position, cx)
+                            },
+                        )),
+                ),
+            })
+            .children(self.render_file_notice(cx))
+            .children(self.render_link_menu())
+            .children(viewer)
+            // Over everything else, as upstream's `AppRouteModal`.
+            .children(
+                self.stage
+                    .pages
+                    .usage()
+                    .map(|page| tern_usage_view::page::overlay(page, window, cx)),
+            )
+            .children(crate::perf::frame_probe({
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "a frame is drawn outside every update"
+                )]
+                let this = cx.weak_entity();
+                move |at, window, cx| perf::frame_drawn(&this, at, window, cx)
+            }))
+            .into_any_element()
+    }
+}
+
+/// What the sidebar says of `failure`.
+fn failure_text(failure: &Failure, cx: &App) -> String {
+    let failed = match &failure.without_folder {
+        Some(_) => folder_change::missing(cx).to_owned(),
+        None => {
+            let reason = SharedString::from(&failure.reason);
+            tern_composer_view::text::t(cx).failed(failure.attempt, &reason)
+        }
+    };
+    match &failure.server {
+        Some(server) => format!("{server}: {failed}"),
+        None => failed,
+    }
+}
+
+/// `content` in the column the composer is in, as far in from the
+/// conversation's sides as the composer is.
+fn in_column(content: AnyElement, cx: &App) -> Div {
+    in_lane(content, column_width(cx)).px(GUTTER)
+}
+
+/// The shell of the active server, apart from the rest of the desk.
+fn active_shell(state: &State) -> &Shell {
+    let active = state.servers().active();
+    active.map_or(&NOTHING_YET.0, state::Server::shell)
+}
+
+/// The words for how a server is.
+fn status_text(status: ServerStatus<'_>, cx: &App) -> SharedString {
+    let t = t(cx);
+    match status {
+        ServerStatus::Connecting => t.connecting.into(),
+        ServerStatus::Connected => t.connected.into(),
+        ServerStatus::Loading => t.loading_threads.into(),
+        ServerStatus::Disconnected(reason) => (t.disconnected_retrying)(reason).into(),
+        ServerStatus::Unencrypted => t.not_connected.into(),
+    }
+}
+
+/// The color of the dot beside a server's name.
+fn status_color(status: ServerStatus<'_>, cx: &App) -> Hsla {
+    let theme = cx.theme();
+    match status {
+        ServerStatus::Connected => theme.success,
+        ServerStatus::Connecting | ServerStatus::Loading => theme.warning,
+        ServerStatus::Disconnected(_) | ServerStatus::Unencrypted => theme.danger,
+    }
+}

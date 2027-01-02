@@ -525,7 +525,7 @@ fn item_texts(item: Item, cx: &App) -> [&'static str; 3] {
     }
 }
 
-/// What the page asks of the workspace.
+/// What the page asks of the desk.
 pub enum SettingsEvent {
     /// Back to the app.
     Close,
@@ -765,7 +765,7 @@ impl SettingsPage {
     pub fn show_scheduled_tasks(&mut self, new: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.go(Section::ScheduledTasks, None, window, cx);
         if new {
-            // The workspace that asks is still being updated, and the form
+            // The desk that asks is still being updated, and the form
             // reads it.
             let view = self.scheduled.clone();
             window.defer(cx, move |window, cx| {

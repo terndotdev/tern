@@ -1,5 +1,5 @@
 //! The Source Control settings section, which `tern-git-view` draws, over
-//! the active server's settings and providers as the workspace keeps them.
+//! the active server's settings and providers as the desk keeps them.
 
 use std::rc::Rc;
 

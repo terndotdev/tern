@@ -1,7 +1,7 @@
 //! Timing for performance checks, off unless `TERN_FRAME_LOG=1`.
 //!
 //! It prints to stderr, in milliseconds since launch, a line per frame the
-//! workspace draws (`tern-frame <at> <cpu>`: the time from its render to the
+//! desk draws (`tern-frame <at> <cpu>`: the time from its render to the
 //! end of its paint), a line per milestone (`tern-mark <at> <what>`) and a
 //! line per stretch of work done between frames (`tern-span <at> <what>
 //! <ms>`), such as applying a stream item. It also takes requests on standard
