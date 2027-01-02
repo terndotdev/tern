@@ -116,7 +116,10 @@ impl Workspace {
 
     /// Takes in what a conversation says of itself, before the next event. The conversation
     /// draws itself again, and the rest of the window only what is another then.
-    pub(super) fn hear(&mut self, told: TalkChange, cx: &mut Context<Self>) {
+    pub(super) fn hear(&mut self, told: ToHear, cx: &mut Context<Self>) {
+        let ToHear(Some(told)) = told else {
+            return;
+        };
         let After {
             effects,
             refused,
@@ -134,9 +137,8 @@ impl Workspace {
     /// Has both conversations read their rows once after the items that came together.
     pub(super) fn flush_rows(&mut self, cx: &mut Context<Self>) {
         for view in self.stage.conversations.views() {
-            if let Some(told) = view.update(cx, |view, cx| view.flush_rows(cx)) {
-                self.hear(told, cx);
-            }
+            let told = view.update(cx, |view, cx| view.flush_rows(cx));
+            self.hear(told, cx);
         }
     }
 

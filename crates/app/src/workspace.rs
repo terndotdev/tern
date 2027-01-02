@@ -53,7 +53,7 @@ use tern_sidebar_view::edge::SidebarResize;
 use tern_sidebar_view::list::SidebarList;
 
 use crate::l10n::{self, t};
-use crate::pane_view::{CommandCatalog, GUTTER, PaneView, column_width, in_lane};
+use crate::pane_view::{CommandCatalog, GUTTER, PaneView, ToHear, column_width, in_lane};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::state::{

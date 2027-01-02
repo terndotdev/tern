@@ -280,9 +280,7 @@ impl Workspace {
                     return;
                 };
                 let told = view.update(cx, |view, cx| view.apply(&thread, item, cx));
-                if let Some(told) = told {
-                    self.hear(told, cx);
-                }
+                self.hear(told, cx);
                 if lineage_changed {
                     cx.notify();
                 }
@@ -327,10 +325,9 @@ impl Workspace {
                 cursor,
                 result,
             } => {
-                if let Some(view) = self.view_of(&thread)
-                    && let Some(told) =
-                        view.update(cx, |view, cx| view.older_page(&thread, &cursor, result, cx))
-                {
+                if let Some(view) = self.view_of(&thread) {
+                    let told =
+                        view.update(cx, |view, cx| view.older_page(&thread, &cursor, result, cx));
                     self.hear(told, cx);
                 }
                 return;

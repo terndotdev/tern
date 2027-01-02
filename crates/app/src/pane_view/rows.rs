@@ -25,9 +25,9 @@ impl PaneView {
         cursor: &str,
         result: Result<ThreadHistoryPage, String>,
         cx: &mut Context<Self>,
-    ) -> Option<TalkChange> {
+    ) -> ToHear {
         if self.talk.thread() != Some(thread) {
-            return None;
+            return ToHear(None);
         }
         let _span = crate::perf::span("older page");
         self.conversation.update(cx, |conversation, cx| {

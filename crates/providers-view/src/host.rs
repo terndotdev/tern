@@ -305,9 +305,18 @@ pub type SetupReply = oneshot::Sender<Result<(), String>>;
 /// What the user asks of the window, whichever server is on screen.
 #[derive(Clone, Default)]
 pub struct Asks {
-    pub accounts: Sends<AccountAsk>,
+    pub(crate) accounts: Sends<AccountAsk>,
     /// To show the Claude accounts in the settings.
-    pub show_accounts: Sends<()>,
+    pub(crate) show_accounts: Sends<()>,
+}
+
+impl Asks {
+    pub fn new(accounts: Sends<AccountAsk>, show_accounts: Sends<()>) -> Self {
+        Self {
+            accounts,
+            show_accounts,
+        }
+    }
 }
 
 /// What the user asks of the server whose providers are shown.

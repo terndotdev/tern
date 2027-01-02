@@ -21,14 +21,14 @@ impl Workspace {
         let pick = |this: &mut Self, (step, pick), _: &mut Window, cx: &mut Context<Self>| {
             this.change_workflows(WorkflowsChange::PickAgent { step, pick }, cx);
         };
-        Asks {
-            pick: self.sending(
+        Asks::new(
+            self.sending(
                 move |PickModel(choice)| (of_pick.clone(), StepAgentPick::Model(choice)),
                 pick,
                 cx,
             ),
-            star: self.stars(cx),
-            set_option: self.sending(
+            self.stars(cx),
+            self.sending(
                 move |SetOption { id, value }| {
                     (of_option.clone(), StepAgentPick::Option { id, value })
                 },
@@ -36,13 +36,13 @@ impl Workspace {
                 cx,
             ),
             // A step runs in the mode of its run, so there is none to pick.
-            set_mode: self.sending(|SetMode(_)| (), |_, (), _, _| {}, cx),
-            opened: Some(self.sending(
+            self.sending(|SetMode(_)| (), |_, (), _, _| {}, cx),
+            Some(self.sending(
                 |opened| opened,
                 |this, Opened(open), _, cx| this.look_for_step_agent(open, cx),
                 cx,
             )),
-        }
+        )
     }
 
     /// Gives the picker what it shows, if that or the step it is for is another by now.

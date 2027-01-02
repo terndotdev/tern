@@ -31,11 +31,7 @@ mod window;
 
 /// Asks this of the accounts, as a view does.
 fn ask(workspace: &Entity<Workspace>, ask: AccountAsk, cx: &mut VisualTestContext) {
-    let content = workspace.read_with(cx, |this, _| this.stage.pages.providers.clone());
-    cx.update(|_, cx| {
-        let accounts = content.read(cx).asks().accounts.clone();
-        accounts.send(ask, cx);
-    });
+    workspace.update(cx, |this, cx| this.ask_accounts(ask, cx));
 }
 
 /// The driver of Claude Code providers.

@@ -99,7 +99,7 @@ fn listed_thread<'a>(
     view.update(cx, |view, cx| {
         let thread = ThreadId("thread".into());
         view.go(Some(thread.clone()), cx);
-        view.apply(&thread, snapshot, cx);
+        let _ = view.apply(&thread, snapshot, cx);
     });
     cx.run_until_parked();
     (view, asked, cx)
@@ -111,7 +111,8 @@ fn answer(
     result: Result<ThreadHistoryPage, String>,
     cx: &mut VisualTestContext,
 ) {
-    view.update(cx, |view, cx| {
+    // No window hears of it here.
+    let _ = view.update(cx, |view, cx| {
         view.older_page(&ThreadId("thread".into()), cursor, result, cx)
     });
     cx.run_until_parked();
@@ -442,7 +443,7 @@ fn no_frame_moves_the_reader_further_than_the_scroll(cx: &mut TestAppContext) {
                     let page = page(turns(older), next.as_deref());
                     view.update(cx, |view, cx| {
                         let thread = ThreadId("thread".into());
-                        view.older_page(&thread, &format!("c{landed}"), Ok(page), cx);
+                        let _ = view.older_page(&thread, &format!("c{landed}"), Ok(page), cx);
                     });
                 }
                 for _ in 0..events {
@@ -673,7 +674,7 @@ fn show(view: &Entity<PaneView>, rows: Vec<Value>, projection: Value, cx: &mut V
     }
     view.update(cx, |view, cx| {
         let snapshot = serde_json::from_value(snapshot).unwrap();
-        view.apply(&ThreadId("thread".into()), snapshot, cx);
+        let _ = view.apply(&ThreadId("thread".into()), snapshot, cx);
     });
     cx.run_until_parked();
 }

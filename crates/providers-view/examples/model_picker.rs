@@ -44,8 +44,8 @@ impl Example {
 
     /// Gives the picker what it shows, and what its keys and buttons do.
     fn give(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let asks = Asks {
-            pick: Self::sends(
+        let asks = Asks::new(
+            Self::sends(
                 |this, Pick(choice), window, cx| {
                     let picked = Some(choice.selection());
                     this.change(|shown| shown.selection = picked, window, cx);
@@ -53,7 +53,7 @@ impl Example {
                 window,
                 cx,
             ),
-            star: Self::sends(
+            Self::sends(
                 |this, Star { choice, starred }, window, cx| {
                     let (instance, slug) = (&choice.instance_id, &choice.slug);
                     let stars = logic::set_favorite(&this.shown.favorites, instance, slug, starred);
@@ -62,7 +62,7 @@ impl Example {
                 window,
                 cx,
             ),
-            set_option: Self::sends(
+            Self::sends(
                 |this, SetOption { id, value }, window, cx| {
                     let selection = this.shown.selection.as_ref();
                     let next = selection.map(|current| models::with_option(current, &id, value));
@@ -72,9 +72,9 @@ impl Example {
                 cx,
             ),
             // It shows no runtime mode.
-            set_mode: Self::sends(|_, SetMode(_), _, _| {}, window, cx),
-            opened: None,
-        };
+            Self::sends(|_, SetMode(_), _, _| {}, window, cx),
+            None,
+        );
         let shown = Some((self.shown.clone(), asks));
         self.picker.update(cx, |picker, cx| picker.show(shown, cx));
         cx.notify();

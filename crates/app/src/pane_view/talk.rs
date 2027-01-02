@@ -7,7 +7,12 @@ use tern_composer::shown::Shown;
 use tern_conversation::context::ContextUsage;
 
 use super::*;
-use crate::state::{QueueNotice, ShownQuestion, ShownTalk, Starts, TalkFailure};
+use crate::state::{QueueNotice, ShownQuestion, ShownTalk, Starts, TalkChange, TalkFailure};
+
+/// What the state has to hear of a conversation, if anything. It comes out of an update of the
+/// view, where rustc tells of one that is dropped by its type alone, and never of an `Option`.
+#[must_use = "the state has to hear of it before anything else comes in"]
+pub struct ToHear(pub Option<TalkChange>);
 
 pub(super) struct Given {
     shown: ShownTalk,
@@ -38,19 +43,21 @@ impl Given {
     }
 
     /// What the state has to hear, where that is something else than it heard last.
-    pub(super) fn tell(&mut self, facts: Facts) -> Option<TalkChange> {
-        let stream = self.stream?;
+    pub(super) fn tell(&mut self, facts: Facts) -> ToHear {
+        let Some(stream) = self.stream else {
+            return ToHear(None);
+        };
         if facts == self.told {
-            return None;
+            return ToHear(None);
         }
         self.told = facts.clone();
-        Some(TalkChange::Told { stream, facts })
+        ToHear(Some(TalkChange::Told { stream, facts }))
     }
 
     /// The same where how full the model's context is was read anew.
-    pub(super) fn tell_context(&mut self, context: Option<&ContextUsage>) -> Option<TalkChange> {
+    pub(super) fn tell_context(&mut self, context: Option<&ContextUsage>) -> ToHear {
         if self.told.context.as_ref() == context {
-            return None;
+            return ToHear(None);
         }
         self.tell(Facts {
             context: context.cloned(),
