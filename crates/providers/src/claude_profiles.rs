@@ -135,20 +135,32 @@ pub fn remove_folder(name: &str) -> Result<(), AccountError> {
     }
 }
 
-/// `binary auth logout`, with `binary` found through the user's login shell,
-/// as the server's terminal finds it.
+/// `binary auth logout` in `folder`, with `binary` found through the user's
+/// login shell, as the server's terminal finds it.
 #[cfg(unix)]
-fn logout_by_name(binary: &str) -> Command {
+fn logout_by_name(binary: &str, folder: &Path) -> Command {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
+    logout_in_shell(&shell, binary, folder)
+}
+
+/// The command names the folder itself: the shell reads the user's profile
+/// first, and a `CLAUDE_CONFIG_DIR` exported there would take the place of
+/// one in the environment it was started with.
+#[cfg(unix)]
+fn logout_in_shell(shell: &str, binary: &str, folder: &Path) -> Command {
+    const LOGOUT: &str = concat!(
+        "exec env -u CLAUDE_SECURESTORAGE_CONFIG_DIR ",
+        r#"CLAUDE_CONFIG_DIR="$1" ANTHROPIC_CONFIG_DIR="$1" "$0" auth logout"#,
+    );
     let mut command = Command::new(shell);
-    command.args(["-l", "-c", r#"exec "$0" auth logout"#, binary]);
+    command.args(["-l", "-c", LOGOUT, binary]).arg(folder);
     command
 }
 
 /// `binary auth logout`, with `binary` found on `PATH`, npm's `claude.cmd`
 /// too, or where Anthropic's installer puts it.
 #[cfg(windows)]
-fn logout_by_name(binary: &str) -> Command {
+fn logout_by_name(binary: &str, _: &Path) -> Command {
     use tern_core::cli;
 
     let path = std::env::var("PATH").ok();
@@ -161,6 +173,27 @@ fn logout_by_name(binary: &str) -> Command {
     command
 }
 
+/// `binary auth logout`, which signs out `folder` alone.
+///
+/// Claude Code keeps two things that `CLAUDE_CONFIG_DIR` does not tell apart:
+/// a Claude Console sign-in, which is in `ANTHROPIC_CONFIG_DIR`, and every
+/// sign-in when `CLAUDE_SECURESTORAGE_CONFIG_DIR` names one place for them.
+/// A sign-out with either would reach the user's own.
+fn logout_command(binary: &str, folder: &Path) -> Result<Command, AccountError> {
+    let mut command = if binary.contains(std::path::is_separator) {
+        let mut command = Command::new(folders::expand(binary, &home()?));
+        command.args(["auth", "logout"]);
+        command
+    } else {
+        logout_by_name(binary, folder)
+    };
+    command
+        .env("CLAUDE_CONFIG_DIR", folder)
+        .env("ANTHROPIC_CONFIG_DIR", folder)
+        .env_remove("CLAUDE_SECURESTORAGE_CONFIG_DIR");
+    Ok(command)
+}
+
 /// How long `claude auth logout` may take before tern stops it.
 const LOGOUT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -169,20 +202,13 @@ const LOGOUT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Claude Code removes the sign-in it keeps. It counts as done once the
 /// folder's `.claude.json` names no account.
 pub fn logout(folder: &Path, binary: &str) -> Result<(), AccountError> {
-    let mut command = if binary.contains(std::path::is_separator) {
-        let mut command = Command::new(folders::expand(binary, &home()?));
-        command.args(["auth", "logout"]);
-        command
-    } else {
-        logout_by_name(binary)
-    };
+    let mut command = logout_command(binary, folder)?;
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt as _;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     command
-        .env("CLAUDE_CONFIG_DIR", folder)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
@@ -293,6 +319,52 @@ mod tests {
         assert!(identity_read(&config).is_err());
         fs::write(&config, r#"{"oauthAccount": {"accountUuid": "one"}}"#).unwrap();
         assert_eq!(identity_read(&config).unwrap().unwrap().id, "one");
+    }
+
+    // A sign-out of a folder signed the user out of their own Claude Code.
+    #[test]
+    fn a_sign_out_reaches_no_sign_in_but_the_folders() {
+        let folder = Path::new("account-1");
+        for binary in ["claude", &format!("bin{}claude", std::path::MAIN_SEPARATOR)] {
+            let command = logout_command(binary, folder).unwrap();
+            let set = |name: &str| {
+                let mut variables = command.get_envs();
+                let (_, value) = variables.find(|(known, _)| *known == name).unwrap();
+                value.map(Path::new)
+            };
+            assert_eq!(set("CLAUDE_CONFIG_DIR"), Some(folder));
+            assert_eq!(set("ANTHROPIC_CONFIG_DIR"), Some(folder));
+            assert_eq!(set("CLAUDE_SECURESTORAGE_CONFIG_DIR"), None);
+        }
+    }
+
+    // Not on Windows: it has no login shell.
+    #[cfg(unix)]
+    #[test]
+    fn a_profile_that_names_a_folder_does_not_change_which_is_signed_out() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let (home, binary) = (scratch.path().join("home"), scratch.path().join("claude"));
+        fs::create_dir(&home).unwrap();
+        let profile = "export CLAUDE_CONFIG_DIR=/own ANTHROPIC_CONFIG_DIR=/own \
+                       CLAUDE_SECURESTORAGE_CONFIG_DIR=/own\n";
+        fs::write(home.join(".profile"), profile).unwrap();
+        let says = "#!/bin/sh\necho \"$*|$CLAUDE_CONFIG_DIR|$ANTHROPIC_CONFIG_DIR|\
+                    ${CLAUDE_SECURESTORAGE_CONFIG_DIR-none}\"\n";
+        fs::write(&binary, says).unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let folder = Path::new("/the account's folder");
+        let said = logout_in_shell("/bin/sh", binary.to_str().unwrap(), folder)
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        let folder = folder.display();
+        assert_eq!(
+            String::from_utf8(said.stdout).unwrap(),
+            format!("auth logout|{folder}|{folder}|none\n")
+        );
     }
 
     #[test]

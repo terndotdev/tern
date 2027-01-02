@@ -148,6 +148,14 @@ pub fn in_folder(folder: &Path, command: &str, shell: Shell) -> String {
     shell.with_variable("CLAUDE_CONFIG_DIR", &folder.to_string_lossy(), command)
 }
 
+/// [`in_folder`] for a folder tern made, whose sign-in leaves the user's own
+/// Claude Console sign-in alone. Claude Code keeps that one outside the
+/// config folder, and removes it when it signs in to an account.
+pub fn in_own_folder(folder: &Path, command: &str, shell: Shell) -> String {
+    let command = shell.with_variable("ANTHROPIC_CONFIG_DIR", &folder.to_string_lossy(), command);
+    in_folder(folder, &command, shell)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

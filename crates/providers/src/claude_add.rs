@@ -28,7 +28,7 @@ pub fn sign_in_command(config: Option<&ServerConfig>, folder: &Path) -> Option<S
     let shell = Shell::of(config.and_then(|config| config.environment.as_ref()));
     let binary = config.and_then(claude_homes::binary);
     let login = provider_settings::login_command(Service::Claude, binary.as_deref(), shell)?;
-    Some(claude_folders::in_folder(folder, &login, shell))
+    Some(claude_folders::in_own_folder(folder, &login, shell))
 }
 
 /// Where adding an account is.
