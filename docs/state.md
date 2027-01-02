@@ -35,7 +35,7 @@ After **each input**, `Desk` applies `Open` (which views and connections must ex
 
 Once **the queue is empty**, `Desk` drops unneeded connections, works out `Shown` and `Wakes` once, sends changed values to the views and schedules the next wake. A batch of 256 events draws once. A thread that ends and restarts in that batch still gets a new stream.
 
-`route` sends conversation items, terminal output and device frames straight to their views. Two kinds of input come back only when they differ from the last report.
+What a server says over its connection goes by `route` of `tern-state`, one rule for the window and for the [web client](web.md#the-boundary). `route` sends conversation items, terminal output and device frames straight to their views. Two kinds of input come back only when they differ from the last report.
 
 - `Drawn` carries a measurement only a frame knows.
 - `Told` carries what a conversation knows about itself, such as whether it is working or waiting on a question. The state takes that report before the next event.
