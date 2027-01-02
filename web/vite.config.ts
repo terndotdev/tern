@@ -19,15 +19,8 @@ function pwa(): Plugin {
 					new URL("./sw.js", import.meta.url),
 					"utf8",
 				);
-				const leftOut = /^const leftOut = (\[.*\]);$/m.exec(worker)?.[1];
-				if (!leftOut) this.error("sw.js does not say what it leaves out");
-				const others: string[] = JSON.parse(leftOut);
 				const assets = Object.keys(bundle)
-					.filter(
-						(name) =>
-							name.startsWith("assets/") &&
-							!others.some((start) => name.startsWith(`assets/${start}`)),
-					)
+					.filter((name) => name.startsWith("assets/"))
 					.sort()
 					.map((name) => `/${name}`);
 				const id = createHash("sha256")
@@ -136,9 +129,8 @@ function licenses(): Plugin {
 	};
 }
 
-// `--mode state` builds the page that runs the desktop's rules in the browser, and nothing that
-// ships. TERN_WEB_STATE=1, which scripts/bundle-web.sh takes, adds that page to the client
-// (docs/web.md, "In a package").
+// `--mode state` builds the page that measures the desktop's rules in the browser, and nothing
+// that ships (docs/web.md, "Measuring").
 export default defineConfig(({ mode }) => ({
 	plugins: [tailwindcss(), ...(mode === "state" ? [] : [pwa(), licenses()])],
 	// The page that measures is served under a folder of its own.
@@ -148,11 +140,7 @@ export default defineConfig(({ mode }) => ({
 		manifest: true,
 		...(mode === "state" && { outDir: "dist-state" }),
 		rolldownOptions: {
-			...(mode === "state" && { input: ["state.html", "measure.html"] }),
-			...(mode !== "state" &&
-				process.env.TERN_WEB_STATE === "1" && {
-					input: ["index.html", "state.html"],
-				}),
+			...(mode === "state" && { input: ["measure.html"] }),
 			onLog(level, log, report) {
 				// Base UI marks its modules for React's server components, which tern has none of.
 				if (log.code !== "MODULE_LEVEL_DIRECTIVE") report(level, log);

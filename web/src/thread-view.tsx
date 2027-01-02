@@ -28,12 +28,10 @@ import { useFollow } from "./follow";
 import {
 	type command$Command,
 	ORCHESTRATION_PROTOCOL_VERSION,
-	type shell$ThreadShell,
 	type thread$ApprovalDecision,
 	type thread$ThreadHistoryPage,
 } from "./protocol/generated";
 import { type RpcConnection, RpcError } from "./rpc";
-import { hasLiveRun } from "./shell";
 import type { messages } from "./status";
 import {
 	canAnswer,
@@ -233,23 +231,23 @@ const ends = {
 };
 
 export function ThreadView({
-	thread,
+	id,
+	title,
 	rpc,
 	token,
 	operate,
 	text,
 	labels,
 }: {
-	thread: shell$ThreadShell;
+	id: string;
+	title: string;
 	rpc?: RpcConnection;
 	token: string;
 	operate: boolean;
 	text: ThreadText;
 	labels: typeof messages.en;
 }) {
-	const [view, setView] = useState(() =>
-		new ThreadProjection(thread.id).view(),
-	);
+	const [view, setView] = useState(() => new ThreadProjection(id).view());
 	const [streamError, setStreamError] = useState(false);
 	const [retry, setRetry] = useState(0);
 	const [loadedRpc, setLoadedRpc] = useState<RpcConnection>();
@@ -262,7 +260,6 @@ export function ThreadView({
 	const model = useRef<ThreadProjection>(null);
 	const history = useRef<AbortController>(null);
 	const sending = useRef(false);
-	const id = thread.id;
 
 	useEffect(() => {
 		if (!rpc) return;
@@ -323,14 +320,14 @@ export function ThreadView({
 	const connected = Boolean(
 		rpc && loadedRpc === rpc && view.synchronized && !streamError,
 	);
-	// A thread that only waits on background work has no run to queue behind.
-	const running = !thread.pendingRuntimeRequest && hasLiveRun(thread);
-	const closed = view.closed || Boolean(thread.archivedAt || thread.deletedAt);
+	const { closed } = view;
+	// Nothing goes out while the agent asks, so nothing is queued then either.
+	const running = view.running && !view.pending;
 	const reason = replyBlocked(
 		connected,
 		operate && !forbidden,
 		closed,
-		view.pending || Boolean(thread.pendingRuntimeRequest),
+		view.pending,
 	);
 	const pending = [...view.requests.values()].filter(
 		(request) => request.status === "pending",
@@ -464,7 +461,7 @@ export function ThreadView({
 	return (
 		<section
 			className="flex min-h-0 flex-1 flex-col [--gutter:24px] phone:[--gutter:16px]"
-			aria-label={thread.title}
+			aria-label={title}
 		>
 			{rows.length ? (
 				<Virtuoso

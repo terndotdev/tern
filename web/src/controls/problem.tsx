@@ -3,9 +3,8 @@ import type { ComponentProps } from "react";
 import { cx } from "./classes";
 
 /**
- * What went wrong. The mark has the color and the words stay in the text's, since the themes'
- * `danger` on the page is too faint to read in light. `className` only places it, and without
- * words it takes no room.
+ * What went wrong, in the desktop's color for it. `className` only places it, and without words it
+ * takes no room.
  */
 export function Problem({
 	children,
@@ -15,12 +14,15 @@ export function Problem({
 	return (
 		<p
 			{...props}
-			className={cx("flex gap-1.5 wrap-anywhere empty:hidden", className)}
+			className={cx(
+				"flex gap-1.5 wrap-anywhere text-danger empty:hidden",
+				className,
+			)}
 		>
 			{children && (
 				<>
-					<CircleAlert size={14} className="mt-[0.1875rem] text-danger" />
-					<span>{children}</span>
+					<CircleAlert size={14} className="mt-[0.1875rem]" />
+					<span data-faint>{children}</span>
 				</>
 			)}
 		</p>

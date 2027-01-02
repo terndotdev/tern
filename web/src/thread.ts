@@ -4,6 +4,7 @@ import type {
 	thread$ProjectedTurnItem,
 	thread$Run,
 	thread$RunAttempt,
+	thread$RunStatus,
 	thread$RuntimeRequest,
 	thread$ThreadHistoryPage,
 	thread$ThreadProjection,
@@ -74,6 +75,14 @@ function more(cursor: string | null | undefined, hasMore: boolean | undefined) {
 	return hasMore && typeof cursor === "string" && cursor ? cursor : null;
 }
 
+const live = new Set<string>([
+	"queued",
+	"preparing",
+	"starting",
+	"running",
+	"waiting",
+] satisfies thread$RunStatus[]);
+
 export class ThreadProjection {
 	private sequence = -1;
 	private rows: thread$ProjectedTurnItem[] = [];
@@ -129,6 +138,8 @@ export class ThreadProjection {
 			synchronized: this.synchronized,
 			firstIndex: this.firstIndex,
 			revision: this.revision,
+			/** A message waits behind what runs. Work in the background alone holds none up. */
+			running: [...this.runs.values()].some(({ status }) => live.has(status)),
 			closed: Boolean(this.thread?.archivedAt || this.thread?.deletedAt),
 			requests: new Map(this.requests),
 			pending: [...this.requests.values()].some(

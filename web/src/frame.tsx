@@ -184,7 +184,7 @@ export function Frame({
 			<header className="flex h-top-bar shrink-0 items-center border-b border-title-bar-border bg-title-bar pt-safe-top keyboard-tight:hidden">
 				<div
 					className={cx(
-						"flex shrink-0 items-center gap-1 self-stretch pl-2 phone:pl-1",
+						"flex shrink-0 items-center gap-1 self-stretch pr-2 pl-3 phone:pl-1",
 						layout === "wide" &&
 							shown &&
 							"w-(--sidebar-width) border-r border-sidebar-border",
@@ -201,19 +201,26 @@ export function Frame({
 					) : (
 						<>
 							<Menu
-								trigger={<IconButton icon={MenuIcon} label={text.appMenu} />}
+								trigger={
+									<IconButton
+										look="small"
+										icon={MenuIcon}
+										label={text.appMenu}
+									/>
+								}
 								className="w-[13rem]"
 								groups={menu}
 							/>
 							{!phone && (
 								<IconButton
+									look="small"
 									icon={shown ? PanelLeftClose : PanelLeftOpen}
 									label={text.toggleSidebar}
 									aria-expanded={shown}
 									onClick={toggle}
 								/>
 							)}
-							<span className="mr-3 ml-1 font-semibold phone:text-lg">
+							<span className="letters-middle font-semibold phone:text-lg">
 								tern
 							</span>
 						</>

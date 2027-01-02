@@ -44,6 +44,11 @@
 	--shadow-drawer: 0 0 32px rgb(0 0 0 / 14%);
 
 	--ease-in-out: ease-in-out;
+
+	/* The desktop draws its medium weight in the system's font as light as the regular one. */
+	--font-weight-medium: 400;
+	/* As the desktop's spinner turns. */
+	--animate-spin: spin 800ms ease-in-out infinite;
 }
 
 /* Of two variants that set the same, the one further down wins. */
@@ -68,6 +73,13 @@
 	max-width: calc(46rem + 2 * var(--gutter));
 	margin-inline: auto;
 	padding-inline: var(--gutter);
+}
+
+/* In the middle by the lowercase letters, as the words of the desktop's top bar are
+   (`letter_rise`), with room for what reaches over and under those. */
+@utility letters-middle {
+	padding-block: 0.5em;
+	text-box: trim-both ex alphabetic;
 }
 
 @layer base {
@@ -102,7 +114,7 @@
 	}
 	h1,
 	h2 {
-		font-weight: 500;
+		font-weight: var(--font-weight-medium);
 	}
 	a {
 		color: var(--color-link);

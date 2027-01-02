@@ -11,15 +11,33 @@ import type {
 	wire$Said as Said,
 } from "./generated";
 
-export function ProjectBadge({ badge }: { badge: Badge }) {
+/** `small` is for the top bar, as on the desktop. */
+export function ProjectBadge({
+	badge,
+	small = false,
+}: {
+	badge: Badge;
+	small?: boolean;
+}) {
 	if (badge.kind === "noProject")
-		return <MessageSquareDashed size={16} className="text-muted-foreground" />;
+		return (
+			<MessageSquareDashed
+				size={small ? 14 : 16}
+				className="text-muted-foreground"
+			/>
+		);
 	const color = `light-dark(${badge.light}, ${badge.dark})`;
 	return (
 		<span
-			className="size-4 shrink-0 rounded-sm bg-current/14 text-center font-mono text-[8.25px] leading-4 font-bold"
+			className={cx(
+				"shrink-0 bg-current/14 text-center font-mono font-bold",
+				small
+					? "size-3.5 rounded-[3.5px] text-[7.21875px] leading-3.5"
+					: "size-4 rounded-sm text-[8.25px] leading-4",
+			)}
 			style={{ color }}
 			aria-hidden="true"
+			data-faint
 		>
 			{badge.text}
 		</span>
@@ -67,14 +85,23 @@ const wordColors = {
 };
 
 /** How a thread is doing, as `time_chip` in crates/sidebar-view/src/card.rs. */
-export function ThreadStatus({ said: { status, words } }: { said: Said }) {
+export function ThreadStatus({
+	said: { status, words },
+	className,
+}: {
+	said: Said;
+	/** Only places it. */
+	className?: string;
+}) {
 	const color = colors[status];
 	return (
 		<span
 			className={cx(
 				"inline-flex shrink-0 items-center gap-1 text-xs tabular-nums",
 				color ? wordColors[color] : "text-muted-foreground",
+				className,
 			)}
+			data-faint
 		>
 			{status === "working" || status === "settingUp" ? (
 				<Loader size={12} className="motion-safe:animate-spin" />

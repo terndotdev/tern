@@ -1,14 +1,6 @@
-// The production build substitutes the cache name and the exact paths of the files that a page
-// stores ahead: all of assets/ but those whose names begin with one of `leftOut`.
+// The production build substitutes the cache name and exact asset paths.
 const cacheName = "";
 const assets = [];
-/**
- * What only some pages load, and would hold up the first opening of all: the page that runs the
- * desktop's rules, and their module (docs/web.md, "In a package"). Such a file comes from the
- * server when it is first needed, and the browser keeps it as it keeps others.
- */
-// biome-ignore lint/correctness/noUnusedVariables: the build reads it (vite.config.ts).
-const leftOut = ["state-", "tern_web"];
 const worker = self;
 
 worker.addEventListener("install", (event) => {

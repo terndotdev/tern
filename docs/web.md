@@ -42,9 +42,10 @@ server’s asset route.
 The client uses the browser's language and color scheme.
 
 - **Colors** are the desktop's, by the desktop's names ([Styles](#styles)). Nothing
-  else names a color. The themes' red, orange, green and blue are too faint for small words
-  in light, so a status has its color in its mark and its words in the color of
-  text.
+  else names a color. The words of a thread's status, those that say what went wrong and
+  the letters of a project's badge have the desktop's colors too, though in light most are
+  fainter than WCAG asks of small text. They have a `data-faint` attribute, by which the
+  tests in a browser leave out that one rule for them alone.
 - **Icons** are Lucide's, as on the desktop, from `lucide-react`. tern's own mark
   is in `assets/icons/`.
 - **Controls** are in `web/src/controls/`, each once, with the sizes and states of

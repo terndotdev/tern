@@ -187,3 +187,21 @@ test("answers only pending live requests and follows their state from the stream
 	expect(thread.view().pending).toBe(false);
 	expect(canAnswer(thread.view().requests.get("r"))).toBe(false);
 });
+
+test("a reply waits behind a run, and behind nothing once that is over", () => {
+	const thread = new ThreadProjection("t");
+	thread.apply(snapshot([]));
+	const run = (sequence: number, status: string) =>
+		thread.apply(
+			update(sequence, "run.updated", { id: "r", ordinal: 1, status }),
+		);
+	expect(thread.view().running).toBe(false);
+	for (const [at, status] of ["queued", "running", "waiting"].entries()) {
+		run(20 + at, status);
+		expect(thread.view().running, status).toBe(true);
+	}
+	for (const [at, status] of ["completed", "failed"].entries()) {
+		run(30 + at, status);
+		expect(thread.view().running, status).toBe(false);
+	}
+});

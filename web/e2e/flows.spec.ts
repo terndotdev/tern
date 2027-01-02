@@ -143,6 +143,76 @@ test("a lost connection says so, keeps what was typed and comes back", async ({
 	await expect(reply).toHaveValue("Typed before");
 });
 
+test("the server hears that the user saw a thread they opened", async ({
+	page,
+	server,
+}) => {
+	await server.pairedBefore();
+	await page.goto("/");
+	await page.getByRole("button", { name: "Second thread" }).click();
+	await expect.poll(() => server.seen).toHaveLength(1);
+});
+
+test("a search narrows the list, and a group stays folded after a reload", async ({
+	page,
+	server,
+}) => {
+	await server.pairedBefore();
+	await page.goto("/");
+	const second = page.getByRole("button", { name: "Second thread" });
+	const others = page.getByRole("button", { name: "Started by an agent" });
+	const search = page.getByRole("searchbox", { name: "Search" });
+	await search.fill("second");
+	await expect(others).toBeHidden();
+	await expect(second).toBeVisible();
+	await search.fill("nowhere");
+	await expect(page.getByText("No thread matches.")).toBeVisible();
+	await search.fill("");
+
+	const group = page.getByRole("button", { name: "Sample project" });
+	await group.click();
+	await expect(second).toBeHidden();
+	await page.reload();
+	await expect(group).toHaveAttribute("aria-expanded", "false");
+	await group.click();
+	await expect(second).toBeVisible();
+});
+
+test("a panic in the rules goes by unseen and takes nothing that was typed", async ({
+	page,
+	server,
+}) => {
+	await server.pairedBefore();
+	await page.goto(`/threads/${server.thread}`);
+	await page.getByRole("button", { name: "Approve", exact: true }).click();
+	const reply = page.getByRole("textbox", composer);
+	await reply.fill("Typed before");
+	const search = page.getByRole("searchbox", { name: "Search" });
+	await search.fill("second");
+	await server.breakRules(1);
+	await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+	const second = page.getByRole("button", { name: "Second thread" });
+	await expect(
+		page.getByRole("button", { name: "Started by an agent" }),
+	).toBeHidden();
+	await expect(second).toBeVisible();
+	await expect(search).toHaveValue("second");
+	await expect(reply).toHaveValue("Typed before");
+	await expect(page.getByText("Connected")).toBeVisible();
+
+	// Broken again at once, it says so, and starts over as the user asks.
+	await server.breakRules(1);
+	await search.fill("");
+	await expect(page.getByText("Something went wrong in tern.")).toBeVisible();
+	await expect(reply).toHaveValue("Typed before");
+	await page.getByRole("button", { name: "Try again" }).click();
+	await expect(page.getByText("Connected")).toBeVisible();
+	await second.click();
+	await expect(
+		page.getByRole("heading", { name: "Second thread", level: 1 }),
+	).toBeVisible();
+});
+
 test("what the agent does leaves a reader where they are", async ({
 	page,
 	server,
@@ -174,7 +244,7 @@ test("a finger or a wheel that moves nothing at the end leaves it following", as
 	await server.pairedBefore();
 	await page.goto("/");
 	await page.getByRole("button", { name: "Replay showcase" }).click();
-	const list = page.locator("[data-virtuoso-scroller]");
+	const list = page.getByRole("main").locator("[data-virtuoso-scroller]");
 	await expect(
 		page.getByText("The project has a single math module."),
 	).toBeVisible();
@@ -225,7 +295,7 @@ test("who scrolled up a little stays there as the answer goes on", async ({
 	server.finish();
 	const answer = page.getByRole("article").last();
 	await expect(answer).toContainText("and the tests pass.");
-	const list = page.locator("[data-virtuoso-scroller]");
+	const list = page.getByRole("main").locator("[data-virtuoso-scroller]");
 	await list.evaluate(async (list) => {
 		const rest = () => new Promise((done) => setTimeout(done, 700));
 		const touch = (type: string, clientY?: number) => {
@@ -366,6 +436,25 @@ test("the keyboard alone pairs, opens a thread, answers, replies and signs out",
 	await tabTo("Sign Out");
 	await page.keyboard.press("Enter");
 	await expect(page.getByLabel("Pairing code")).toBeVisible();
+});
+
+test("a session that the server ended asks for a new code and says why", async ({
+	page,
+	server,
+}) => {
+	await server.pairedBefore();
+	await page.goto("/");
+	await expect(
+		page.getByRole("button", { name: "Second thread" }),
+	).toBeVisible();
+	server.ended.push("revoked on the computer");
+	await server.goAway();
+	server.comeBack();
+	await expect(page.getByText("Your session ended.")).toBeVisible();
+	await expect(page.getByLabel("Pairing code")).toBeVisible();
+	expect(
+		await page.evaluate((key) => localStorage.getItem(key), session),
+	).toBeNull();
 });
 
 test("signing out asks first, ends the session and forgets it", async ({
