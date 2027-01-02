@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # Build the browser client into a new web/dist beside tern-server
-# or under the macOS bundle's Contents/Resources. On Windows it runs in Git Bash.
+# or under the macOS bundle's Contents/Resources. Its files are there as they are
+# and compressed. On Windows it runs in Git Bash.
+#
+# TERN_WEB_STATE=1 adds the desktop's rules as WebAssembly, with the page that runs
+# them (docs/web.md, "In a package"). That takes the wasm32-unknown-unknown target,
+# and WASM_BINDGEN and WASM_OPT as scripts/build-web-state does. No release sets it.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -14,11 +19,19 @@ fi
 node_dir="$(cd "$(dirname "$node")" && pwd)"
 export PATH="$node_dir:$PATH"
 
+if [[ "${TERN_WEB_STATE:-}" == 1 ]]; then
+	if [[ -z "${WASM_OPT:-$(command -v wasm-opt || true)}" ]]; then
+		echo "wasm-opt was not found, and without it the module is a third larger. Set WASM_OPT to it (scripts/fetch-binaryen.sh gets one)." >&2
+		exit 1
+	fi
+	"$root/scripts/build-web-state"
+fi
+
 # Keep npm ci from replacing the checkout's dependencies during packaging.
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/web" "$stage/assets/icons"
-cp -R "$root/web"/{index.html,package.json,package-lock.json,tsconfig.json,vite.config.ts,src,sw.js,public} "$stage/web/"
+cp -R "$root/web"/{index.html,state.html,package.json,package-lock.json,tsconfig.json,vite.config.ts,src,sw.js,public} "$stage/web/"
 cp "$root/assets/icons"/tern-{light,dark}.svg "$stage/assets/icons/"
 mkdir -p "$(dirname "$out")"
 mkdir "$out"
@@ -30,9 +43,11 @@ dist="$(cd "$out" && pwd)/dist"
 	npm ci
 	npm run build -- --outDir "$dist"
 )
+"$node" "$root/scripts/compress-web.mjs" "$dist"
 test -s "$dist/index.html"
 test -s "$dist/.vite/manifest.json"
 test -s "$dist/sw.js"
+test -s "$dist/sw.js.gz"
 test -s "$dist/manifest.webmanifest"
 test -s "$dist/tern-192.png"
 test -s "$dist/tern-512.png"

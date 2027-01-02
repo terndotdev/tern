@@ -19,6 +19,42 @@ const tasks = [
 
 const at = (time: number) => new Date(time).toISOString();
 
+/** Numbers below 1 that look random and are the same for the same `seed`. */
+function dice(seed: number) {
+	let state = seed;
+	return () => {
+		state = (Math.imul(state ^ (state >>> 15), 0x2c1b3c6d) + 0x9e3779b9) | 0;
+		return ((state ^ (state >>> 13)) >>> 0) / 2 ** 32;
+	};
+}
+
+const vocabulary =
+	"the a of to and in is it that this for on with as was by now not when where which but so if " +
+	"thread server change test build list message snapshot window setting browser crate file line " +
+	"branch review issue request answer module state input output error failure release socket " +
+	"adds removes keeps reads writes sends waits fails passes returns shows opens closes moves " +
+	"small large new old first last whole same other right wrong slow fast empty open plain " +
+	"스레드 서버 변경 테스트 목록 설정 화면 오류 수정 확인 추가 이제 그대로 다시 먼저 함께";
+const spoken = vocabulary.split(" ");
+
+/**
+ * About as long as the last message of a real thread. Words in no order compress less well than
+ * sentences do, so a slow line is not measured too fast.
+ */
+function speech(next: () => number) {
+	let text = "";
+	while (text.length < 740)
+		text += `${text && " "}${spoken[Math.floor(next() * spoken.length)]}`;
+	return text;
+}
+
+function uuid(next: () => number) {
+	const digits = Array.from({ length: 32 }, () =>
+		Math.floor(next() * 16).toString(16),
+	).join("");
+	return digits.replace(/^(.{8})(.{4})(.{4})(.{4})/, "$1-$2-$3-$4-");
+}
+
 /** What a thread is at, which decides its place in the list and its mark. */
 const states: ((now: number) => Partial<Thread>)[] = [
 	(now) => ({
@@ -115,7 +151,8 @@ function fakeThread(
 	now: number,
 	state: Partial<Thread> & Pick<Thread, "projectId">,
 ): Thread {
-	const id = `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
+	const next = dice(index + 1);
+	const id = uuid(next);
 	const asked = at(now - 20 * minute - index * 37 * minute);
 	const row = {
 		createdBy: "user",
@@ -147,7 +184,7 @@ function fakeThread(
 		latestVisibleMessage: {
 			id: `message-${id}`,
 			role: "assistant",
-			text: "The change is in and the tests pass. ".repeat(20),
+			text: speech(next),
 			updatedAt: asked,
 		},
 		latestUserMessageAt: asked,
