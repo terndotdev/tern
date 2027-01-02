@@ -11,7 +11,8 @@ use tern_protocol::command::Command;
 use tern_protocol::ids::RunId;
 
 use super::super::super::{
-    Compose, DraftPlace, EditAsk, File, Pane, QueueNotice, Reply, TabChange, TalkChange,
+    Compose, DraftPlace, EditAsk, File, Pane, PicksFor, QueueNotice, Reply, TabChange, TakesPicked,
+    TalkChange,
 };
 use super::answers::{file, questions};
 use super::beside::{id, listing, select};
@@ -669,4 +670,94 @@ fn a_file_is_read_to_its_end_where_its_draft_waits_to_come_back() {
         assert_eq!(back.text, "One, at length\n\nLook");
         assert_eq!(back.attachments[0].size_bytes(), Some(7), "{is_asked}");
     }
+}
+
+#[test]
+fn picked_files_go_to_the_conversation_that_they_were_picked_for() {
+    let pane = Pane::Main;
+    let names = ["notes.md".to_owned(), "shot.png".to_owned()];
+    let picks = |window: &Window| {
+        let place = window.place(pane).unwrap();
+        window.state.picks_for(pane, place).unwrap()
+    };
+    let picked = |window: &mut Window, picks: PicksFor| {
+        let names = names.to_vec();
+        let out = window.take(Input::Talk(TalkChange::Picked { picks, names }));
+        assert!(out.effects.is_empty() && out.requests.is_empty());
+        let reply = out.reply?;
+        let Reply::Picked(takes) = reply else {
+            panic!("it hears what takes them: {reply:?}");
+        };
+        Some(takes)
+    };
+    let listing_without_a = || listing(&[("b", "/b"), ("child", "/child")]);
+
+    // The conversation is there still.
+    let (mut window, _) = window_of_two();
+    let asked = picks(&window);
+    assert_eq!(picked(&mut window, asked), Some(TakesPicked::Composer));
+
+    // It is another one by then, of this server or of another.
+    for away in [false, true] {
+        let (mut window, home) = window_of_two();
+        let asked = picks(&window);
+        window.goes_with("b", text("See"));
+        if away {
+            window.follow(AWAY, "token");
+            window.take(Input::ServerShown(key(AWAY)));
+        }
+        let Some(TakesPicked::Draft(files)) = picked(&mut window, asked) else {
+            panic!("its draft takes them");
+        };
+        let result = tern_composer::attachments::attach(&names[0], b"# Notes".to_vec());
+        window.take(Input::Talk(TalkChange::FileRead {
+            file: files[0].clone(),
+            result,
+            preview: None,
+        }));
+        if away {
+            window.take(Input::ServerShown(key(HOME)));
+            window.link(home, Link::Connected);
+        }
+        let held = window.goes_with("a", text(""));
+        let ids = held.attachments.iter().map(|file| &file.id);
+        assert!(ids.eq(&files));
+        let chips = held.attachments.iter().map(|file| file.chip() + " ");
+        assert_eq!(held.text, format!("See {}", chips.collect::<String>()));
+        let sizes = held.attachments.iter().map(|file| file.size_bytes());
+        assert!(sizes.eq([Some(7), None]), "the other is read still");
+    }
+
+    // It is gone by then, or its server is.
+    let (mut window, home) = window_of_two();
+    let asked = picks(&window);
+    window.goes_with("b", text("See"));
+    window.shell(home, listing_without_a());
+    assert_eq!(picked(&mut window, asked), None);
+    let asked = picks(&window);
+    window.take(Input::ServerDropped(key(HOME)));
+    assert_eq!(picked(&mut window, asked), None);
+
+    // Before the list of the server is whole, and for one that the lists leave out, not
+    // being listed says nothing.
+    let (mut window, _) = window_of_two();
+    let asked = picks(&window);
+    window.goes_with("b", text(""));
+    window.follow(HOME, "another");
+    assert!(matches!(
+        picked(&mut window, asked),
+        Some(TakesPicked::Draft(_))
+    ));
+    let (mut window, _) = window_of_two();
+    window.take(Input::SelectUnlisted {
+        thread: id("worker"),
+        title: "Worker".into(),
+        parent: Some(id("a")),
+    });
+    let asked = picks(&window);
+    window.goes_with("b", text(""));
+    assert!(matches!(
+        picked(&mut window, asked),
+        Some(TakesPicked::Draft(_))
+    ));
 }

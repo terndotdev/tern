@@ -1,10 +1,13 @@
 //! What the composers ask, and what they hold as they go from one place to another.
 
+use std::path::PathBuf;
+
 use tern_composer::drafts::Draft;
 use tern_composer_view::composer::{Ask, Composer};
+use tern_composer_view::intake;
 
 use super::*;
-use crate::state::{DraftPlace, OpenTalk, StreamId};
+use crate::state::{DraftPlace, OpenTalk, PicksFor, StreamId, TakesPicked};
 
 /// Where a composer is: what it asks is of that.
 #[derive(Clone, PartialEq)]
@@ -108,6 +111,7 @@ impl Workspace {
             }
             Ask::Dismiss(run) => asks(TalkAsk::Dismiss(run)),
             Ask::Attach => asks(TalkAsk::Attach),
+            Ask::Pick => return self.pick_files(pane, place, window, cx),
             Ask::Type { question, text } => answers(AnswerAsk::Type { question, text }),
             Ask::Leave {
                 question,
@@ -139,6 +143,54 @@ impl Workspace {
         };
         self.take(asked, cx);
         composer.update(cx, |composer, cx| composer.settle(window, cx));
+    }
+
+    /// Has the user pick files for the composer of `pane` at `place`. They go there wherever
+    /// the user is by the time that they have picked them.
+    fn pick_files(
+        &self,
+        pane: Pane,
+        place: Option<DraftPlace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(picks) = place.and_then(|place| self.state.picks_for(pane, place)) else {
+            return;
+        };
+        let paths = intake::ask_for_files(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(paths) = paths.await else {
+                return;
+            };
+            // The window can have closed meanwhile.
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.take_picked(pane, picks, paths, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Has what the files at `paths` were picked for take them, as the state says.
+    fn take_picked(
+        &mut self,
+        pane: Pane,
+        picks: PicksFor,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let names = paths.iter().map(|path| intake::file_name(path)).collect();
+        let picked = Input::Talk(TalkChange::Picked { picks, names });
+        let Some(Reply::Picked(takes)) = self.take_for_reply(picked, cx) else {
+            return;
+        };
+        self.composer(pane, cx)
+            .update(cx, |composer, cx| match takes {
+                TakesPicked::Composer => composer.attach_picked(paths, window, cx),
+                TakesPicked::Draft(files) => {
+                    composer.read_picked(files.into_iter().zip(paths), window, cx);
+                }
+            });
     }
 
     /// Asks the server for the files of the folder on screen that match `query`.

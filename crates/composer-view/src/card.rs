@@ -488,9 +488,7 @@ impl Composer {
                     .child(
                         look::icon_button("attach", Lucide::Plus, composer_t.attach_tooltip)
                             .disabled(!self.is_somewhere())
-                            .on_click(cx.listener(|composer, _, window, cx| {
-                                composer.pick_files(window, cx)
-                            })),
+                            .on_click(cx.listener(|composer, _, _, cx| composer.pick_files(cx))),
                     )
                     .children(parts.mode)
                     .child(

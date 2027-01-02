@@ -18,6 +18,7 @@ use tern_protocol::context_links;
 use uuid::Uuid;
 
 use crate::attachments::{self, AttachError};
+use crate::drafts::Draft;
 use crate::relocate::context_label;
 use tern_core::outgoing::{ChipRecord, Outgoing};
 
@@ -450,6 +451,31 @@ impl<P> ComposerAttachments<P> {
     }
 }
 
+impl<P> Draft<Staged<P>> {
+    /// Starts taking files of these `names` in while no composer holds the draft: each goes
+    /// to the end, and so does its chip where it gets one. Gives their ids, to
+    /// [`complete`](Staged::complete) them.
+    pub fn begin(&mut self, names: &[String]) -> Vec<String> {
+        let mut attachments =
+            ComposerAttachments::from_items(std::mem::take(&mut self.attachments));
+        let begun = names.iter().map(|name| {
+            let chipped = gets_chip(name, &self.text);
+            let staged = attachments.begin(name, chipped);
+            if chipped {
+                if !self.text.is_empty() && !self.text.ends_with(char::is_whitespace) {
+                    self.text.push(' ');
+                }
+                self.text.push_str(&staged.chip());
+                self.text.push(' ');
+            }
+            staged.id.clone()
+        });
+        let ids = begun.collect();
+        self.attachments = attachments.into_items();
+        ids
+    }
+}
+
 impl<P> Staged<P> {
     /// Ends taking it in a draft that is not on screen, where nothing else
     /// is checked until it comes back.
@@ -811,6 +837,31 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_draft_away_from_the_screen_takes_files_at_its_end() {
+        let begun = |held: &str, names: &[&str]| {
+            let mut list = List::default();
+            add(&mut list, "held.png", b"a", false);
+            let mut draft = Draft {
+                text: held.into(),
+                attachments: list.into_items(),
+            };
+            let names: Vec<String> = names.iter().map(|name| (*name).into()).collect();
+            let ids = draft.begin(&names);
+            let list = List::from_items(draft.attachments);
+            assert!(list.preparing());
+            let new = list.items()[1..].iter().map(|item| item.id.clone());
+            assert_eq!(new.collect::<Vec<_>>(), ids);
+            let chips = names.iter().map(|name| chip_of(&list, name));
+            (draft.text, chips.collect::<Vec<_>>())
+        };
+        let (text, chips) = begun("See", &["a.md", "b.png"]);
+        assert_eq!(text, format!("See {} {} ", chips[0], chips[1]));
+        // As in a composer, an image gets no chip where there are no words.
+        let (text, chips) = begun("", &["b.png", "a.md"]);
+        assert_eq!(text, format!("{} ", chips[1]));
     }
 
     #[test]

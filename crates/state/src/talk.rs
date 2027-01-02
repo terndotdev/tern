@@ -26,7 +26,7 @@ use tern_sidebar::awaited::Origin;
 
 use super::answers::{AnswerAsk, Answers, File, QuestionKey, ShownQuestion, To};
 use super::beside::Beside;
-use super::drafts::{DraftPlace, EditAsk, QueueNotice};
+use super::drafts::{DraftPlace, EditAsk, PicksFor, QueueNotice};
 use super::on_stream::{OnStream, StreamId};
 use super::pictures::PictureId;
 use super::place::Place;
@@ -128,6 +128,9 @@ pub enum TalkChange {
     /// The composer of `pane` holds this text of an edit whose message left the queue
     /// ([`Effect::EditOvertaken`]).
     EditOvertaken { pane: Pane, text: String },
+    /// The user picked files of these names, in the dialog that asked for them
+    /// ([`State::picks_for`]). [`Reply::Picked`](super::Reply::Picked) says what takes them.
+    Picked { picks: PicksFor, names: Vec<String> },
     /// A file that left its composer as it was still read is read to its end.
     FileRead {
         file: String,
@@ -524,6 +527,7 @@ impl State {
             TalkChange::BringBack { pane, text, files } => {
                 return self.bring_draft_back(pane, &text, files);
             }
+            TalkChange::Picked { picks, names } => return self.take_picked(picks, &names),
             TalkChange::EditOvertaken { pane, text } => return self.end_overtaken(pane, &text),
             TalkChange::FileRead {
                 file,

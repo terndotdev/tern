@@ -101,6 +101,8 @@ pub enum Ask {
     Dismiss(RunId),
     /// The user attaches files, so what failed before is over.
     Attach,
+    /// To have the user pick files for it ([`intake::ask_for_files`](crate::intake::ask_for_files)).
+    Pick,
     /// They typed this so far for the question that shows.
     Type {
         question: QuestionKey,
