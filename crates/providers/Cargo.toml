@@ -41,7 +41,7 @@ workspace = true
 # junctions and hard links (`claude_profiles/links`).
 [target.'cfg(windows)'.dependencies]
 same-file = "1"
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",

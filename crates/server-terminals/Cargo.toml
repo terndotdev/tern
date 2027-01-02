@@ -47,14 +47,14 @@ nix = { version = "0.32", default-features = false, features = ["signal"] }
 # standard library has nothing for.
 [target.'cfg(windows)'.dependencies]
 tern-server-process.workspace = true
-windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader"] }
+windows-sys = { version = "0.101", features = ["Win32_System_LibraryLoader"] }
 
 [dev-dependencies]
 tern-server-paths = { workspace = true, features = ["testing"] }
 tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+windows-sys = { version = "0.101", features = ["Win32_System_Console"] }
 
 [lints]
 workspace = true
