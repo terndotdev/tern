@@ -186,7 +186,7 @@ fn refuse_begun(this: &mut Workspace, begun: Vec<Refused>, cx: &mut Context<Work
 fn waits(this: &Workspace, pane: Pane) -> bool {
     let shown = this.talk_shown(pane);
     let responding = shown.responding.contains(&an_approval());
-    assert_eq!(shown.stopping, responding, "both were pressed");
+    assert_eq!(shown.composer.stopping, responding, "both were pressed");
     responding
 }
 

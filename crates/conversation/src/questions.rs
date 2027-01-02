@@ -11,6 +11,7 @@ use tern_protocol::thread::UserInputQuestion;
 mod answering;
 
 pub use answering::{ActiveQuestion, Answering};
+pub use tern_conversation_interface::QuestionKey;
 
 /// The user's answer to one question so far.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

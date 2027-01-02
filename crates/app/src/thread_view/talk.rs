@@ -2,9 +2,9 @@
 //! what the user asks (docs/state.md).
 
 use tern_protocol::command::Command;
-use tern_protocol::thread::PromptSuggestion;
 
 use tern_composer::returned::Insertion;
+use tern_composer::shown::Shown;
 use tern_conversation::Thread;
 use tern_conversation::context::ContextUsage;
 use tern_conversation::outbox::{Handoff, Outbox};
@@ -65,12 +65,13 @@ impl Given {
         self.shown.failure.as_ref()
     }
 
-    pub(super) fn suggestion(&self) -> Option<&PromptSuggestion> {
-        self.shown.suggestion.as_ref()
+    /// What the composer goes by.
+    pub(super) fn composer(&self) -> &Shown {
+        &self.shown.composer
     }
 
     pub(super) fn stopping(&self) -> bool {
-        self.shown.stopping
+        self.composer().stopping
     }
 
     pub(super) fn silence(&self) -> Option<&Silence> {
@@ -88,7 +89,7 @@ impl Given {
 
     /// The run whose queued message the composer holds to edit.
     pub(super) fn editing(&self) -> Option<&RunId> {
-        self.shown.editing.as_ref()
+        self.composer().editing.as_ref()
     }
 
     pub(super) fn queue_notice(&self) -> Option<QueueNotice> {
@@ -124,7 +125,7 @@ impl ThreadView {
         previews: Vec<(String, Option<attach::Preview>)>,
         cx: &mut Context<Self>,
     ) {
-        let edits = self.talk.shown.editing != shown.editing;
+        let edits = self.talk.editing() != shown.composer.editing.as_ref();
         let before = std::mem::replace(&mut self.talk.shown, shown);
         self.follow_sent(&before.sending, previews, cx);
         if edits {

@@ -94,8 +94,11 @@ impl Window {
     }
 
     fn shown_question(&self) -> Option<(QuestionKey, bool)> {
-        let shown = self.talk_shown(Pane::Main).question?;
-        Some((shown.active.key(), shown.moves_on))
+        let shown = self.talk_shown(Pane::Main);
+        let asked = shown.composer.question;
+        let key = asked.as_ref().map(|asked| &asked.key);
+        assert_eq!(key, shown.question.map(|shown| shown.active.key()).as_ref());
+        asked.map(|asked| (asked.key, asked.moves_on))
     }
 }
 
@@ -274,8 +277,8 @@ fn questions_keep_what_was_given_for_each_until_all_go() {
     );
     assert_eq!(composed(out), (Some(String::new()), Some(Vec::new())));
     // A file answers on its own.
-    let shown = window.talk_shown(Pane::Main).question.unwrap();
-    assert!(!shown.moves_on && shown.moves_on_with_files);
+    let asked = window.talk_shown(Pane::Main).composer.question.unwrap();
+    assert!(!asked.moves_on && asked.moves_on_with_files);
     let back = window.step(
         key("request", 1),
         AnswerStep::Previous,

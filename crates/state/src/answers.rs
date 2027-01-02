@@ -7,8 +7,10 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use tern_composer::composer_attachments::{ComposerAttachments, Staged, State as FileState};
+use tern_composer::shown::Question;
 use tern_conversation::PendingQuestions;
 use tern_conversation::facts::Facts;
+pub use tern_conversation::questions::QuestionKey;
 use tern_conversation::questions::{ActiveQuestion, Advance, Answering, Draft};
 use tern_core::Instant;
 use tern_core::command::{answer_questions, respond_to_approval};
@@ -24,9 +26,6 @@ const CHOICE_SHOWS: Duration = Duration::from_millis(200);
 
 /// A file of a composer, with its preview by the number the window has that under.
 pub type File = Staged<PictureId>;
-
-/// A question by its request and its place there.
-pub type QuestionKey = (RuntimeRequestId, usize);
 
 /// Where the user goes from the question shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,9 +82,6 @@ pub struct ShownQuestion {
     pub draft: Option<Draft>,
     /// Whether the answers are on their way.
     pub responding: bool,
-    /// Whether the user can go on from it, without files attached and with some.
-    pub moves_on: bool,
-    pub moves_on_with_files: bool,
 }
 
 /// What is done about the requests that wait.
@@ -197,16 +193,29 @@ impl Answers {
     pub(super) fn shown(&self, facts: &Facts) -> Option<ShownQuestion> {
         let pending = pending(facts);
         let active = self.questions.active(&pending)?;
-        let responding = self.responses.contains_key(&active.request);
-        let is_last = active.index + 1 == active.count;
-        let can = active.can_respond && !responding && !(is_last && self.reads_files(&active));
         Some(ShownQuestion {
             folded: self.questions.is_folded(&active),
             draft: self.questions.draft(&active).cloned(),
+            responding: self.responses.contains_key(&active.request),
+            active,
+        })
+    }
+
+    /// The same question, as the composer that its answer waits in goes by it.
+    pub(super) fn asked(&self, facts: &Facts) -> Option<Question> {
+        let pending = pending(facts);
+        let active = self.questions.active(&pending)?;
+        let responding = self.responses.contains_key(&active.request);
+        let is_open = active.can_respond && !responding;
+        let is_last = active.index + 1 == active.count;
+        let can = is_open && !(is_last && self.reads_files(&active));
+        Some(Question {
+            key: active.key(),
+            has_previous: active.index > 0,
+            takes_files: is_open && active.question.allow_custom_answer != Some(false),
+            responding,
             moves_on: can && self.questions.moves_on(&pending, false),
             moves_on_with_files: can && self.questions.moves_on(&pending, true),
-            responding,
-            active,
         })
     }
 

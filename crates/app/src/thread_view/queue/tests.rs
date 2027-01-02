@@ -4,9 +4,9 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 use tern_protocol::ids::ThreadId;
-use tern_protocol::thread::{RunStatus, ThreadStreamItem};
+use tern_protocol::thread::ThreadStreamItem;
 
-use super::super::sending::testing::record;
+use super::super::sending::testing::{record, show_run};
 use super::{Row, ThreadView};
 use crate::state::DraftPlace;
 
@@ -125,8 +125,7 @@ fn alternate_send_takes_marked_hangul_and_confirms_other_marked_text(cx: &mut Te
         crate::keymap::apply(cx);
     });
     view.update(cx, |view, cx| {
-        view.conversation.thread.projection.as_mut().unwrap().runs[0].status = RunStatus::Running;
-        assert!(view.conversation.thread.run_under_way());
+        show_run(view, cx);
         let place = DraftPlace::Thread(ThreadId("thread".into()));
         view.leave_place(Some(place), cx);
     });
@@ -217,7 +216,7 @@ fn reassigning_alternate_send_frees_the_secondary_enter(cx: &mut TestAppContext)
     let secondary = keymap::primary_key!("enter");
     let (view, cx) = thread(cx, Vec::new(), 1);
     view.update(cx, |view, cx| {
-        view.conversation.thread.projection.as_mut().unwrap().runs[0].status = RunStatus::Running;
+        show_run(view, cx);
         let place = DraftPlace::Thread(ThreadId("thread".into()));
         view.leave_place(Some(place), cx);
     });

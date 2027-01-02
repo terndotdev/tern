@@ -17,4 +17,5 @@ pub mod new_thread;
 pub mod queued_edit;
 pub mod relocate;
 pub mod returned;
+pub mod shown;
 pub mod side_chat;

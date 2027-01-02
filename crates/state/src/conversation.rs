@@ -13,8 +13,6 @@ use super::{Pane, PlaceId, Server, State, Target};
 pub struct Conversation {
     /// Whether the user can go back to an earlier message.
     pub can_rewind: bool,
-    /// Whether the server forks side chats, once it said.
-    pub forks_side_chats: Option<bool>,
     /// Whether a new thread can start without its project.
     pub offers_no_project: bool,
 }
@@ -42,7 +40,6 @@ impl State {
         let server = self.servers.active();
         Conversation {
             can_rewind: self.can_rewind(),
-            forks_side_chats: server.and_then(Server::forks_side_chats),
             offers_no_project: server.is_some_and(Server::offers_no_project),
         }
     }

@@ -101,21 +101,9 @@ impl intake::Host for ThreadView {
     }
 
     fn intake(&self) -> Intake {
-        if !self.can_attach() {
-            return Intake::Nowhere;
-        }
-        if self.talk.editing().is_some() {
-            return Intake::Editing;
-        }
-        match self.question() {
-            Some(shown)
-                if shown.active.question.allow_custom_answer == Some(false)
-                    || !shown.active.can_respond
-                    || shown.responding =>
-            {
-                Intake::Question
-            }
-            _ => Intake::Open,
+        match self.can_attach() {
+            true => self.talk.composer().intake(),
+            false => Intake::Nowhere,
         }
     }
 

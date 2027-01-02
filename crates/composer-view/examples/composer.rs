@@ -22,7 +22,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_composer::attachments::AttachError;
 use tern_composer::composer_attachments::{ComposerAttachments, Staged};
-use tern_composer::dispatch::{self, FollowUp};
+use tern_composer::dispatch::{self, FollowUp, UnderWay};
 use tern_composer_view::card::{self, Composer, Follow, SendButton, Sending};
 use tern_composer_view::history::History;
 use tern_composer_view::intake::{self, Intake, Preview};
@@ -202,7 +202,7 @@ impl Example {
             let default = FollowUp::default();
             let alternate = window.modifiers().secondary(cx);
             working.then(|| Follow {
-                mode: dispatch::resolve(true, alternate, default, true),
+                mode: dispatch::resolve(Some(UnderWay { can_steer: true }), alternate, default),
                 alternate: Some(default.alternate()),
                 shortcut: None,
             })

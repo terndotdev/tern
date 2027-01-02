@@ -12,7 +12,7 @@ use tern_composer::drafts::Draft;
 use tern_composer::{new_thread, side_chat as aside};
 use tern_connections::servers::{ServerKey, ServerProject};
 use tern_conversation::outbox::{Intent, LocalAttachment, Outbox, Sent};
-use tern_conversation::side_chat::{Blocked, Fork, blocked_on_screen};
+use tern_conversation::side_chat::{Blocked, Fork};
 use tern_core::Instant;
 use tern_core::command::{Attempt, new_id};
 use tern_core::outgoing::Outgoing;
@@ -31,7 +31,7 @@ use super::drafts::{DraftPlace, EditAsk};
 use super::pictures::PictureId;
 use super::side_chats::{NoSideChat, Question};
 use super::talk::{Pane, TalkFailure};
-use super::{Effect, HeldBack, Out, PanelChange, Request, Server, ServerId, State, Target};
+use super::{Effect, HeldBack, Out, PanelChange, Request, ServerId, State, Target};
 
 /// The user sends what a composer holds, as the key or the button was drawn.
 pub struct SendAsk {
@@ -285,8 +285,7 @@ impl State {
         }
         let talk = self.on_screen.talks().of(pane);
         let under_way = talk.facts().under_way;
-        let can_steer = under_way.is_none_or(|run| run.can_steer);
-        let mode = dispatch::resolve(under_way.is_some(), alternate, follow_up, can_steer);
+        let mode = dispatch::resolve(under_way, alternate, follow_up);
         if held.text.trim().is_empty() && !files.any(is_ready) {
             // With nothing typed, the keys that would steer send the first message of the
             // queue, as upstream's do.
@@ -543,9 +542,7 @@ impl State {
             DraftPlace::Thread(thread) => Some(thread.clone()),
             DraftPlace::New(_) | DraftPlace::NewSubagent(_) => None,
         };
-        let row = thread.as_ref().and_then(|thread| self.row(thread));
-        let supported = self.servers.active().and_then(Server::forks_side_chats);
-        let blocked = blocked_on_screen(thread.as_ref(), row, pane == Pane::Beside, supported);
+        let blocked = self.side_chat_blocked(pane, thread.as_ref());
         let (Some(parent), None) = (thread, blocked) else {
             let why = blocked.unwrap_or(Blocked::NotStarted);
             return Err(CannotSend::SideChatBlocked(why));

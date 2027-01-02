@@ -3,6 +3,8 @@
 use tern_protocol::ids::ThreadId;
 use tern_protocol::shell::ThreadShell;
 
+use super::super::super::TabChange;
+use super::beside::{listing, select, subagent};
 use super::*;
 
 fn id(id: &str) -> ThreadId {
@@ -117,25 +119,28 @@ fn a_connection_that_comes_back_does_not_have_the_thread_streamed_again() {
 fn the_conversation_is_given_what_its_server_can_once_that_said_so() {
     let (mut window, server) = window();
     window.take(Input::Select(Some(id("a"))));
-    let shown = window.state.shown().conversation;
+    // Whether its composer offers a side chat, and a new thread to start without a project.
+    let offers = |window: &Window| {
+        let shown = window.state.shown();
+        let [main, _] = shown.talks;
+        (
+            main.composer.side_chats,
+            shown.conversation.offers_no_project,
+        )
+    };
     assert_eq!(window.row_shown().map(|row| row.id), Some(id("a")));
-    assert_eq!(shown.forks_side_chats, None);
-    assert!(!shown.offers_no_project);
+    assert_eq!(offers(&window), (false, false));
 
     let environment = |side_chats: bool| json!({ "environmentId": "home", "capabilities": { "sideChats": side_chats } });
     for side_chats in [true, false] {
         let mut config = config();
         config["environment"] = environment(side_chats);
         window.config(server, config);
-        let shown = window.state.shown().conversation;
-        assert_eq!(shown.forks_side_chats, Some(side_chats));
-        assert!(shown.offers_no_project);
+        assert_eq!(offers(&window), (side_chats, true));
     }
     // An older server does not say, which means no.
     window.config(server, json!({ "providers": [] }));
-    let shown = window.state.shown().conversation;
-    assert_eq!(shown.forks_side_chats, Some(false));
-    assert!(!shown.offers_no_project);
+    assert_eq!(offers(&window), (false, false));
 
     // The row is the one of now, and a new thread has none.
     window.shell(server, rows("running"));
@@ -143,4 +148,112 @@ fn the_conversation_is_given_what_its_server_can_once_that_said_so() {
     assert!(row.status.is_live());
     window.take(new_thread("project"));
     assert_eq!(window.row_shown(), None);
+}
+
+/// Whether the state gives the same row of each thread as one that goes through the list.
+#[track_caller]
+fn finds_the_rows(window: &Window, after: &str) {
+    let server = window.state.servers().active();
+    for thread in ["a", "b", "c", "new"].map(id) {
+        let mut rows = server.iter().flat_map(|server| &server.shell().threads);
+        let row = rows.find(|row| row.id == thread);
+        assert_eq!(window.state.row(&thread), row, "{thread:?} after {after}");
+    }
+}
+
+#[test]
+fn a_thread_is_found_as_the_list_has_it_after_every_change() {
+    let mut window = Window::new();
+    finds_the_rows(&window, "no server");
+    let home = window.follow(HOME, "token");
+    window.take(Input::ServerShown(key(HOME)));
+    finds_the_rows(&window, "a server that is not reached");
+    window.link(home, Link::Connected);
+    finds_the_rows(&window, "a connection");
+
+    let row =
+        |thread: &str, folder: &str| listing(&[(thread, folder)])["snapshot"]["threads"][0].clone();
+    let updated = |sequence: u64, location: &str, thread: Value| {
+        json!({
+            "kind": "thread.updated", "sequence": sequence, "location": location,
+            "thread": thread,
+        })
+    };
+    let removed = |sequence: u64, thread: &str| {
+        json!({
+            "kind": "thread.removed", "sequence": sequence, "location": "active",
+            "threadId": thread,
+        })
+    };
+    let first = 1_000;
+    for (after, item) in [
+        (
+            "a snapshot",
+            listing(&[("a", "/1"), ("b", "/1"), ("c", "/1")]),
+        ),
+        ("a change", updated(first, "active", row("b", "/2"))),
+        (
+            "one that came late",
+            updated(1, "active", row("b", "/late")),
+        ),
+        (
+            "a new thread",
+            updated(first + 1, "active", row("new", "/1")),
+        ),
+        ("one that is removed", removed(first + 2, "a")),
+        (
+            "one that is archived",
+            updated(first + 3, "archive", row("b", "/2")),
+        ),
+        (
+            "one that is back",
+            updated(first + 4, "active", row("a", "/3")),
+        ),
+        (
+            "a snapshot with one twice",
+            listing(&[("a", "/1"), ("b", "/1"), ("a", "/2"), ("c", "/1")]),
+        ),
+        (
+            "a change of that",
+            updated(first + 5, "active", row("a", "/4")),
+        ),
+        ("its end", removed(first + 6, "a")),
+        (
+            "a snapshot in another order",
+            listing(&[("c", "/1"), ("a", "/1")]),
+        ),
+        ("an empty one", listing(&[])),
+    ] {
+        window.shell(home, item);
+        finds_the_rows(&window, after);
+    }
+
+    window.shell(home, listing(&[("a", "/home")]));
+    let away = window.follow(AWAY, "token");
+    window.shell(away, listing(&[("b", "/away"), ("a", "/away")]));
+    window.take(Input::ServerShown(key(AWAY)));
+    finds_the_rows(&window, "another server");
+}
+
+#[test]
+fn nothing_goes_through_the_threads_for_what_shows_of_two_of_them() {
+    for count in [10, 1_000] {
+        let threads: Vec<String> = (0..count).map(|nth| format!("t{nth}")).collect();
+        let listed: Vec<(&str, &str)> = threads.iter().map(|id| (id.as_str(), "/w")).collect();
+        let (mut window, server) = super::beside::window();
+        let mut rows = listing(&listed);
+        for row in rows["snapshot"]["threads"].as_array_mut().unwrap() {
+            // It works in the folder of its project.
+            row["worktreePath"] = Value::Null;
+        }
+        window.shell(server, rows);
+        window.take(select(threads.last().unwrap()));
+        window.tab(TabChange::Open(subagent(&threads[count - 2])));
+        let taken = |window: &Window| window.server(HOME).rows.taken_whole();
+        let before = taken(&window);
+        let shown = window.state.shown();
+        assert_eq!(taken(&window), before, "of {count}");
+        assert!(shown.talks.iter().all(|talk| talk.row.is_some()));
+        assert!(shown.beside.folder.is_some());
+    }
 }

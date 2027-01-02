@@ -47,7 +47,7 @@ impl menu::Host for ThreadView {
         Scope {
             attached: !self.held.attachments.is_empty(),
             skills_in_commands: prefs::get(cx).skills_in_slash_menu,
-            side_chat: self.side_chat_blocked().is_none(),
+            side_chat: self.talk.composer().side_chats,
         }
     }
 

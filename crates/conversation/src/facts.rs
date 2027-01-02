@@ -9,6 +9,8 @@ use tern_protocol::thread::{
     TurnItemContent, UserInputQuestion,
 };
 
+pub use tern_conversation_interface::UnderWay;
+
 use crate::context::ContextUsage;
 use crate::thread::{PendingQuestions, QueuedText, Thread};
 
@@ -33,6 +35,8 @@ pub struct Facts {
     pub questions: Arc<[WaitingQuestions]>,
     /// The messages that wait in the queue, in the order they go.
     pub queued: Arc<[QueuedText]>,
+    /// Whether a stop holds that queue ([`Thread::queue_held`]).
+    pub queue_held: bool,
     /// The agent of the run under way, while it does not answer.
     pub silence: Option<Silence>,
     /// How full the model's context is, if its provider reported that. To read it goes through
@@ -48,13 +52,6 @@ pub struct Silence {
     pub agent: String,
     /// ISO 8601.
     pub since: String,
-}
-
-/// A run under way, as a message meets it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct UnderWay {
-    /// Whether the message can steer it, or has to wait for it ([`Thread::can_steer`]).
-    pub can_steer: bool,
 }
 
 /// An approval that the provider waits on.
@@ -94,6 +91,7 @@ impl Facts {
             approvals: Vec::new(),
             questions: Arc::from([]),
             queued: Arc::from([]),
+            queue_held: false,
             silence: None,
             context: None,
         }
@@ -128,6 +126,7 @@ impl Facts {
             approvals,
             questions,
             queued: thread.queued_texts().into(),
+            queue_held: thread.queue_held(),
             silence: thread.silence(),
             context,
         }

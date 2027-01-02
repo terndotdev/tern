@@ -24,16 +24,6 @@ impl ThreadView {
         cx.notify();
     }
 
-    /// Whether the composer's button resumes a queue a stop held: nothing
-    /// typed, nothing running, and messages held, as upstream's
-    /// `canResume && !hasSendableContent`.
-    pub(super) fn shows_resume(&self, empty: bool) -> bool {
-        empty
-            && self.talk.editing().is_none()
-            && !self.working()
-            && self.conversation.thread.queue_held()
-    }
-
     /// Why queued messages cannot be edited now, if they cannot: an open
     /// question holds the composer.
     fn edit_blocked(&self, cx: &App) -> Option<&'static str> {

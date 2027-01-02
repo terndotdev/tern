@@ -87,7 +87,7 @@ impl Window {
 
     fn editing(&self) -> Option<String> {
         let shown = self.talk_shown(Pane::Main);
-        shown.editing.map(|run| run.0)
+        shown.composer.editing.map(|run| run.0)
     }
 
     /// Gives `draft` back to `place`, which was sent as number `order`.

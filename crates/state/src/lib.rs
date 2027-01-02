@@ -21,6 +21,7 @@ mod beside;
 mod browsers;
 mod claude_setup;
 mod clock;
+mod composer;
 mod connected;
 mod conversation;
 mod devices;
@@ -1911,8 +1912,7 @@ impl State {
 
     /// The row of `thread`, while the server on screen lists it.
     fn row(&self, thread: &ThreadId) -> Option<&ThreadShell> {
-        let mut rows = self.servers.active()?.shell().threads.iter();
-        rows.find(|row| &row.id == thread)
+        self.servers.active()?.thread(thread)
     }
 
     /// The models that the server on screen can run a thread on.
