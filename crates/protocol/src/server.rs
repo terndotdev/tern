@@ -101,6 +101,12 @@ impl ServerConfig {
             .is_some_and(|environment| environment.capabilities.project_folder_change)
     }
 
+    pub fn supports_turn_into_project(&self) -> bool {
+        self.environment
+            .as_ref()
+            .is_some_and(|environment| environment.capabilities.thread_project_from_scratch)
+    }
+
     pub fn supports_custom_skills(&self) -> bool {
         self.environment
             .as_ref()
@@ -238,6 +244,10 @@ pub struct EnvironmentCapabilities {
     /// refuse a change.
     #[serde(default)]
     pub limit_settings: bool,
+    /// Whether `projects.createFromThread` turns a No project thread's folder
+    /// into a project in place.
+    #[serde(default)]
+    pub thread_project_from_scratch: bool,
 }
 
 /// When the server may prevent idle sleep during active agent work.

@@ -38,6 +38,7 @@ method preview.stopLocalServer takes preview::StopLocalServerInput gives preview
 method previewAutomation.report takes preview_automation::ReportInput
 method previewAutomation.respond takes preview_automation::RespondInput
 method previewAutomation.subscribeRequests gives preview_automation::RequestItem
+method projects.createFromThread takes project::CreateFromThreadInput gives project::CreateFromThreadResult
 method projects.ensureScratch gives project::EnsureScratchResult
 method projects.listEntries takes project::ListEntriesInput gives project::ListEntriesResult
 method projects.mutate takes project::ProjectMutation gives project::ChangedFolder
@@ -1921,6 +1922,12 @@ type project::ContentMatch (read) = {
   lineContent: string
   matchRanges: array<project::MatchRange>
 }
+type project::CreateFromThreadInput (written) = {
+  threadId: ids::ThreadId
+}
+type project::CreateFromThreadResult (read) = {
+  projectId: ids::ProjectId
+}
 type project::EnsureScratchResult (read) = {
   projectId: ids::ProjectId
 }
@@ -2651,6 +2658,7 @@ type server::EnvironmentCapabilities (read) = {
   workflowRunEditing?: bool
   coordination?: bool
   limitSettings?: bool
+  threadProjectFromScratch?: bool
 }
 type server::EnvironmentDescriptor (read) = {
   environmentId: string

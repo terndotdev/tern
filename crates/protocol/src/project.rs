@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::ids::{CommandId, ProjectId};
+use crate::ids::{CommandId, ProjectId, ThreadId};
 use crate::server::NewThreadDefaultsPatch;
 
 /// Takes a [`ReadFileInput`] and returns a [`ReadFileResult`].
@@ -394,5 +394,23 @@ pub const ENSURE_SCRATCH: &str = "projects.ensureScratch";
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnsureScratchResult {
+    pub project_id: ProjectId,
+}
+
+/// Takes a [`CreateFromThreadInput`] and returns a [`CreateFromThreadResult`].
+/// Turns a No project thread's folder into a project in place and moves every
+/// thread working in that folder into it. Only a server whose environment
+/// advertises `threadProjectFromScratch` can.
+pub const CREATE_FROM_THREAD: &str = "projects.createFromThread";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateFromThreadInput {
+    pub thread_id: ThreadId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateFromThreadResult {
     pub project_id: ProjectId,
 }
