@@ -15,7 +15,13 @@ out=web/src/state/pkg
 built=$(cargo metadata --format-version 1 --no-deps --locked |
 	"$python" -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')
 tools="$built/web-tools-$(cksum < scripts/fetch-web-tools.sh | cut -d ' ' -f 1)"
-if [[ (-z "${WASM_BINDGEN:-}" || -z "${WASM_OPT:-}") && ! -d "$tools" ]]; then
+# Whether a program is there. Windows has it as `.exe`.
+has() { [[ -x "$1" || -x "$1.exe" ]]; }
+# The folder alone says nothing: CI's cache of the target folder can bring it back without the
+# programs. What is left of it has to go, as fetch-web-tools.sh makes a new one.
+if [[ -z "${WASM_BINDGEN:-}" || -z "${WASM_OPT:-}" ]] &&
+	! { has "$tools/wasm-bindgen/wasm-bindgen" && has "$tools/binaryen/bin/wasm-opt"; }; then
+	rm -rf "${tools:?}"
 	mkdir -p "$built"
 	scripts/fetch-web-tools.sh "$tools"
 fi
