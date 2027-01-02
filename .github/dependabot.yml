@@ -6,6 +6,8 @@ updates:
       interval: monthly
     commit-message:
       prefix: chore(deps)
+    # An entry without `versions` holds back the monthly updates alone:
+    # Dependabot still opens a pull request for a security fix.
     ignore:
       # fff's file watcher (fff-notify-debouncer-full 0.9.4) builds only
       # against notify 9.0.0-rc.4, which crates/server-files and server-store pin. Drop this once
@@ -16,6 +18,25 @@ updates:
       # width or a height differently, which would stretch its preview.
       # Move it with gpui-kit instead.
       - dependency-name: usvg
+      # webview2-com and wry hand preview-view types of windows 0.62, and GPUI
+      # builds all of these at the versions tern has, so a newer one does not
+      # compile or is only a second copy. async-io 2.7 is 2.6 on the newer
+      # windows-sys. Drop these once gpui-kit, wry and webview2-com have moved.
+      - dependency-name: windows
+      - dependency-name: windows-sys
+      - dependency-name: windows-registry
+      - dependency-name: async-io
+      # GPUI links x11rb 0.13 and oo7 0.6 on Linux. A newer one is a second
+      # copy, and oo7's brings its own zbus, ashpd and ciphers. Move them with
+      # gpui-kit instead.
+      - dependency-name: x11rb
+      - dependency-name: oo7
+      # tern's TLS runs on ring. rustls deprecates its ring provider from
+      # 0.23.48, and ureq 3.6 needs that version and builds aws-lc-rs. Drop
+      # both once #1971 has moved tern to aws-lc-rs.
+      - dependency-name: rustls
+      - dependency-name: ureq
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     groups:
       # GPUI releases can change its API, so they land apart from routine bumps.
       gpui:
