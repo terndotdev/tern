@@ -562,7 +562,8 @@ async fn built_wide(commands: &dyn HubCommands, serial: &str) -> bool {
 
 /// Which way the device faces, which its screen need not follow: an app can keep to one way,
 /// and a phone's stays sideways as it goes on upside down. An emulator faces as gravity pulls
-/// on it. A device on a cable is known only once tern turned it, as it holds that way then.
+/// on it. A device on a cable says it only while it is held one way, as tern holds it once it
+/// turned it.
 async fn facing(commands: &dyn HubCommands, serial: &str) -> Option<&'static str> {
     let wide = built_wide(commands, serial);
     let quarter = async {
