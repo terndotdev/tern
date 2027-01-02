@@ -1,7 +1,6 @@
 //! The thread's pull request: its tab in the panel, its mark in the title
 //! bar, copying its number, and opening a new thread on a pull request
 //! checked out.
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_git::branches::{Choice, Workspace as Place};
@@ -144,12 +143,13 @@ impl Workspace {
             project.workspace_root.clone(),
             backend.clone(),
         );
-        let workspace = cx.weak_entity();
-        let start: checkout::Start = std::rc::Rc::new(move |project, prepared, cx| {
-            let _ = workspace.update(cx, |workspace, cx| {
-                workspace.start_on_pull_request(project, prepared, cx)
-            });
-        });
+        let starts = self.door.telling(
+            |started| started,
+            |this, (project, prepared), cx| this.start_on_pull_request(project, prepared, cx),
+            cx,
+        );
+        let start: checkout::Start =
+            std::rc::Rc::new(move |project, prepared, cx| starts.send((project, prepared), cx));
         checkout::open(project, cwd, backend, start, window, cx);
     }
 

@@ -19,7 +19,6 @@ use tern_sidebar_view::footer::Page;
 use crate::keymap;
 use crate::state::{Layer, ListingKind, PageChange};
 use crate::workspace::Workspace;
-use crate::workspace::dialogs::delete_dialog;
 use crate::workspace::test_support::{self, SERVER, open_window, snapshot, thread};
 use crate::{OpenIssues, OpenPullRequests};
 
@@ -710,10 +709,9 @@ fn dialog_in_scratch(cx: &mut TestAppContext) {
     let mut desk = Desk::new(cx);
     for page in EACH {
         desk.begin(&[page]);
-        let workspace = desk.workspace.downgrade();
-        desk.cx.update(|window, cx| {
+        desk.act(|this, window, cx| {
             let thread = ServerThread::new(server(SERVER), id("b"));
-            delete_dialog(thread, "b".into(), workspace, window, cx);
+            this.delete_dialog(thread, "b".into(), window, cx);
         });
         draw(desk.cx);
         let asks = |desk: &mut Desk| desk.cx.update(|window, cx| window.has_active_dialog(cx));

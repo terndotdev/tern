@@ -169,7 +169,6 @@ mod watches;
 mod workflows;
 pub(crate) use workflows::shown_title;
 
-use dialogs::*;
 use door::Door;
 use events::{Channel, Incoming};
 use menus::FileAction;
@@ -227,9 +226,7 @@ impl Workspace {
         let given = cx.new(|_| given);
         let links = Self::link_items(cx);
         let pane_view = cx.new(|cx| PaneView::new(asks, &providers, &tasks, links, window, cx));
-        #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
-        let workspace = cx.weak_entity();
-        let workspace_opened = settings::picker_opened(&workspace, Picker::Workspace);
+        let workspace_opened = settings::picker_opened(Picker::Workspace, cx);
         let branches =
             cx.new(|cx| BranchToolbar::new(std::rc::Rc::new(workspace_opened), window, cx));
         let mut model_picker =

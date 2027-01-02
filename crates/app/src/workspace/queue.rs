@@ -4,6 +4,7 @@
 
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::notification::Notification;
 use tern_core::{Job, RpcError};
 use tern_git::branches::Refs;
 use tern_protocol::shell::{ArchivedShellSnapshot, GET_ARCHIVED_SHELL};
@@ -222,6 +223,14 @@ impl Workspace {
             },
             cx,
         )
+    }
+
+    /// Shows `note` over the window, once this update of it is over.
+    pub(super) fn push_note(&self, note: Notification, cx: &mut Context<Self>) {
+        let push = |_: &mut Self, note, window: &mut Window, cx: &mut Context<Self>| {
+            window.push_notification(note, cx);
+        };
+        self.sending(|note| note, push, cx).send(note, cx);
     }
 
     /// The same for a click on the page `id`, which does nothing once that closed.

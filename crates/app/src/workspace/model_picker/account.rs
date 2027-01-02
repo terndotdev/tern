@@ -1,7 +1,6 @@
 //! Asks before a pick moves a thread to another Google account or Codex home,
 //! as [`tern_providers::account_switch`] decides it, with the dialog of
 //! [`tern_providers_view::account_switch`].
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use std::rc::Rc;
 
@@ -104,15 +103,11 @@ impl Workspace {
         choice: &ModelChoice,
         cx: &mut Context<Self>,
     ) -> bool {
-        let retry = tern_providers_view::text::text(self.state.locale())
-            .account_switch
-            .retry;
         let checked = match self.account_switch(id, choice, cx) {
             Ok(None) => return false,
             Ok(Some(checked)) => checked,
             Err(Unverified) => {
-                self.say(retry, cx);
-                cx.notify();
+                self.say_switch_again(cx);
                 return true;
             }
         };
@@ -125,46 +120,44 @@ impl Workspace {
             session: backend.session(),
             backend,
         });
-        let workspace = cx.weak_entity();
-        let handle = self.door.window();
-        cx.defer(move |cx| {
-            let _ = handle.update(cx, move |_, window, cx| {
-                // The picker popover otherwise paints over the alert. Its host
-                // can still be borrowed while handling the original key or click.
-                let ready = workspace.update(cx, |this, cx| {
-                    if !pending.valid(this, cx) {
-                        this.say(retry, cx);
-                        cx.notify();
-                        return false;
-                    }
-                    this.set_model_picker_open(false, window, cx);
-                    true
-                });
-                if !matches!(ready, Ok(true)) {
-                    return;
-                }
-                let asked = pending.clone();
-                view::confirm(
-                    &asked.choice,
-                    move |cx| {
-                        let _ = workspace.update(cx, |this, cx| {
-                            if pending.valid(this, cx) {
-                                this.apply_model_choice(
-                                    Target::Thread(pending.checked.thread.clone()),
-                                    &pending.choice,
-                                    cx,
-                                );
-                            } else {
-                                this.say(retry, cx);
-                                cx.notify();
-                            }
-                        });
-                    },
-                    window,
-                    cx,
-                );
-            });
-        });
+        // The picker can still be borrowed while it handles the key or the click.
+        let asks = self.sending(|pending| pending, Self::ask_account_switch, cx);
+        asks.send(pending, cx);
         true
+    }
+
+    fn ask_account_switch(
+        &mut self,
+        pending: Rc<Pending>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !pending.valid(self, cx) {
+            return self.say_switch_again(cx);
+        }
+        // Its popover otherwise paints over the alert.
+        self.set_model_picker_open(false, window, cx);
+        let confirmed = self.door.telling(
+            |pending| pending,
+            |this, pending: Rc<Pending>, cx| {
+                if pending.valid(this, cx) {
+                    let target = Target::Thread(pending.checked.thread.clone());
+                    this.apply_model_choice(target, &pending.choice, cx);
+                } else {
+                    this.say_switch_again(cx);
+                }
+            },
+            cx,
+        );
+        let asked = pending.clone();
+        let confirm = move |cx: &mut App| confirmed.send(pending.clone(), cx);
+        view::confirm(&asked.choice, confirm, window, cx);
+    }
+
+    /// Says that what the pick goes by changed meanwhile.
+    fn say_switch_again(&mut self, cx: &mut Context<Self>) {
+        let text = tern_providers_view::text::text(self.state.locale());
+        self.say(text.account_switch.retry, cx);
+        cx.notify();
     }
 }

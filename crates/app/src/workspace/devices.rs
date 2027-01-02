@@ -1,7 +1,6 @@
 //! The devices' tabs and the setup: listing the server's devices, opening
 //! them for the thread on screen, each in a tab of its own, and closing what
 //! the user opened. Which there are and where each shows, the state knows.
-#![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use std::rc::Rc;
 
@@ -11,6 +10,7 @@ use tern_devices::mini_player::Source;
 use tern_devices::server::{self as device_server, DeviceCall, DeviceEvent};
 use tern_devices::{self as devices, DeviceKey};
 use tern_protocol::device::{DeviceCloseInput, DeviceSession};
+use tern_ui::Sends;
 
 use super::stage::ShownDevice;
 use super::*;
@@ -113,17 +113,7 @@ impl Workspace {
     }
 
     fn say_in_toast(&self, note: Notification, cx: &mut Context<Self>) {
-        let note = note.delivery(NotificationDelivery::InApp);
-        let window = self.door.window();
-        // The event came in while the window is under update.
-        cx.defer(move |cx| {
-            // The window may have closed meanwhile.
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "deferred until the window's own update is over"
-            )]
-            let _ = window.update(cx, |_, window, cx| window.push_notification(note, cx));
-        });
+        self.push_note(note.delivery(NotificationDelivery::InApp), cx);
     }
 
     /// Shows the thread's device, or closes its tab, or the list's, when that
@@ -171,7 +161,12 @@ impl Workspace {
         for panel in panels.iter().filter(|panel| panel.device_list) {
             let held = &mut self.stage.panels.views_mut(panel.slot).devices;
             if held.is_none() {
-                *held = Some(Self::make_device_list(cx));
+                let set_up = self.door.sending(
+                    |()| (),
+                    |this, (), window, cx| this.open_device_setup(window, cx),
+                    cx,
+                );
+                *held = Some(Self::make_device_list(set_up, cx));
                 // One that is put away is told as its thread comes on screen.
                 if panel.slot == self.panel().slot() {
                     self.sync_devices(cx);
@@ -180,12 +175,12 @@ impl Workspace {
         }
     }
 
-    fn make_device_list(cx: &mut Context<Self>) -> (Entity<DeviceList>, Subscription) {
-        let this = cx.weak_entity();
-        let set_up: SetUpDevices = Rc::new(move |window, cx| {
-            // Once the workspace is gone there is nothing to set up.
-            let _ = this.update(cx, |this, cx| this.open_device_setup(window, cx));
-        });
+    /// A list that has `set_up` hear as the user wants to set the devices up.
+    fn make_device_list(
+        set_up: Sends<()>,
+        cx: &mut Context<Self>,
+    ) -> (Entity<DeviceList>, Subscription) {
+        let set_up: SetUpDevices = Rc::new(move |_, cx| set_up.send((), cx));
         let list = cx.new(|_| DeviceList::new(set_up));
         let events = cx.subscribe(&list, |this, _, event, cx| {
             let picked = |thread: &ThreadId, device: &DeviceKey, opens| DevicesChange::Picked {

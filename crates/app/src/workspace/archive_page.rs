@@ -55,9 +55,7 @@ impl Workspace {
                         return;
                     };
                     let thread = ServerThread::new(server, thread);
-                    #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
-                    let workspace = cx.weak_entity();
-                    delete_dialog(thread, title.into(), workspace, window, cx);
+                    this.delete_dialog(thread, title.into(), window, cx);
                 },
                 cx,
             ),

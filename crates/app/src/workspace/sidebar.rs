@@ -319,8 +319,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
-        remove_server_dialog(server, name, cx.weak_entity(), window, cx);
+        self.remove_server_dialog(server, name, window, cx);
     }
 }
 

@@ -288,13 +288,7 @@ impl Workspace {
             return;
         };
         self.change_workflows(WorkflowsChange::Dismiss { server, command }, cx);
-        // The answer came in through the window, which cannot be updated until that is over.
-        let window = self.door.window();
-        cx.defer(move |cx| {
-            // It may have closed meanwhile.
-            #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
-            let _ = window.update(cx, |_, window, cx| window.push_notification(note, cx));
-        });
+        self.push_note(note, cx);
     }
 
     /// The page, which has the rename key for the open run.

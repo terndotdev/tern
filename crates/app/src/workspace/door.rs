@@ -58,7 +58,7 @@ impl Door {
         }
     }
 
-    /// The window itself, for code that has not moved to `tern-state` yet.
+    /// The window itself, for a dialog that opens or ends apart from the workspace.
     pub(super) fn window(&self) -> AnyWindowHandle {
         self.window
     }
