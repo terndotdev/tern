@@ -141,13 +141,74 @@ and an optional root service worker from the installation at startup. Asset
 requests with missing files get a 404. Browser navigations that accept HTML
 can load the same entry at an extensionless client route. The browser may
 cache hashed files for a year. The entry page and service worker use
-`Cache-Control: no-store`.
+`Cache-Control: no-store`. A build that names a kind of file the server does not
+know is refused whole, and the log names that file.
 
 Scripts and styles use a same-origin Content Security Policy, and connections
 use the browser's `'self'` matching for HTTP and same-origin WebSockets. Some
 older browsers differ in how they apply `'self'` to WebSockets.
 [Content Security Policy Level 3](https://www.w3.org/TR/CSP3/#match-url-to-source-expression)
 · [MDN browser compatibility note](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/connect-src)
+
+## What goes compressed
+
+On a slow line the client waits mostly for data, so the server sends what is large
+compressed (`crates/server/src/own/compression.rs`).
+
+**Files.** `scripts/compress-web.mjs`, which `scripts/bundle-web.sh` runs, puts each
+script, style, SVG and module beside itself in Brotli and in gzip, at the best level. The
+server sends the first of these that the request's `Accept-Encoding` takes, else the file
+as it is, with `Vary: Accept-Encoding`. Both are needed, since browsers take Brotli only
+over HTTPS. The client's files go from 640 KB to 202 KB with gzip and 173 KB with Brotli,
+and the packages grow by that. `npm run build` alone compresses nothing, and the server
+then sends its files as they are. A request for a range gets the whole file.
+
+**Large answers.** A snapshot of the list or of a thread, a whole item of a thread and the
+found threads go in gzip when they are 16 KB or more:
+
+- **On the socket** the client asks by `compression=gzip` in its address. Such an answer
+  then comes as a binary message: the text message it stands for, in gzip. The client
+  unpacks it with the browser's `DecompressionStream`, and what came after it waits for that.
+  A browser without one does not ask. A client that does not ask gets text alone, as the
+  desktop app does, and a server that does not know this ignores the question. So every
+  version of the one works with every version of the other.
+- **Over HTTP** an older page of a thread has `Content-Encoding: gzip` when the request
+  takes it. The desktop app's library asks for that and unpacks it by itself.
+
+These ways were compared for #1900:
+
+| | The snapshot on the socket | For it | Against it |
+| --- | --- | --- | --- |
+| One message in gzip | as now, smaller | Only what is large pays. 20 lines in the client. Each answer is compressed by itself | The client unpacks it itself |
+| `permessage-deflate`, which browsers offer on every socket | as now, smaller | Nothing to do in the client | `tungstenite` has none and refuses its frames, so tern would need its own reader and writer of frames. Browsers then compress all they send too, which the server has to unpack within limits |
+| The snapshot by HTTP with `Content-Encoding`, the changes after it on the socket | gone | The browser unpacks it as it comes | A second route with its own sign-in check, one more round trip, and the gap between the two to close, for each kind of snapshot |
+
+**What compressing can give away.** How long a compressed text is tells something of what
+it holds, to whoever sees the encrypted line and can put a text of their own beside a secret.
+So each answer is compressed by itself, with nothing of another request in it, and only
+answers made of threads and projects are. Tokens, pairing, signed addresses, settings and
+terminals go as they are.
+
+A risk is left that was not there before. One thread can hold both a secret that a tool
+printed and a page or an issue that someone else wrote. Who watches the line while that thread
+is opened again and again, and can change their text each time, could test guesses of the secret
+by the length of the answers. tern takes it, as all of this has to come together, and since
+`permessage-deflate` and the snapshot by HTTP have it too. The way to have none of it is
+to compress no thread.
+
+**What it costs the server.** gzip at level 4, on a Mac with Apple silicon, away from the
+threads that answer other requests:
+
+| | As it is | gzip | Time |
+| --- | --- | --- | --- |
+| The list of 1,000 threads, with messages of random words | 2.2 MB | 377 KB | 14 ms |
+| The same of a server filled with copies of five recorded threads | 1.7 MB | 55 KB | 2 ms |
+| A whole thread of 200 turns | 7.2 MB | 239 KB | 11 ms |
+
+Level 1 takes 5 ms for the first and gives 526 KB. Level 6 takes 19 ms for 370 KB. While
+three snapshots were asked for again and again on one socket, another call on it was
+answered after 0.3 ms in the median, compressed or not. The longest waits were 12 and 38 ms
+with compression and 18 and 31 ms without, in two runs each.
 
 ## Install and use offline
 
@@ -157,7 +218,10 @@ browser client. To install from another device, use an HTTPS address in front
 of [the remote listener](server.md#the-remote-listener). Ways to reach it from
 outside the local network are compared in [Remote access](remote-access.md).
 
-Each build caches only its public, content-hashed scripts, styles and icons.
+Each build caches only its public, content-hashed scripts, styles and icons, but for
+those that `leftOut` in `web/sw.js` names by the start of their names. These load with the
+one page that needs them, such as a large module, and would hold up the first opening for
+all.
 The starting page always comes from the server, so the next online launch
 uses the new build after a server upgrade. If the server is unreachable,
 a previously opened app shows a retry screen. Pairing, live threads and
@@ -169,7 +233,8 @@ shell cache across tabs. The cache stays empty until you pair again.
 [#1894](https://github.com/terndotdev/tern/issues/1894) wants the web client to
 do what the desktop does by the same code. For that, `tern-state` and the crates
 under it build for `wasm32-unknown-unknown`. One page uses that build, which no
-release carries ([The boundary](#the-boundary)): `npm run build` leaves it out.
+release carries ([The boundary](#the-boundary)): `npm run build` leaves it out, and a
+package takes it only by [a switch](#in-a-package).
 `tern-listings`, the rules of the Pull Requests and Issues pages, builds for it
 too, ahead of the pages that will use it
 ([#1905](https://github.com/terndotdev/tern/issues/1905)).
@@ -254,11 +319,34 @@ connect, and open `/state.html` there. It lists the threads of that server as th
 desktop's sidebar does with its default settings, folds, searches, pins and settles.
 `npx vite build --mode state` builds the same page into `web/dist-state`.
 
+### In a package
+
+`TERN_WEB_STATE=1` has `scripts/bundle-web.sh` build the module first and put it into the
+client with its page, which `tern-server` then serves at `/state.html`. No release sets it
+until the client uses the module. A system that builds packages with it needs:
+
+- the `wasm32-unknown-unknown` target of Rust
+- `wasm-bindgen` of the version in `Cargo.lock`, on `PATH` or in `WASM_BINDGEN`
+- `wasm-opt` on `PATH` or in `WASM_OPT`. `scripts/fetch-binaryen.sh <folder>` gets the one
+  version all systems build with, for Linux, macOS and Git Bash on Windows.
+
+```sh
+scripts/fetch-binaryen.sh <new folder>
+TERN_WEB_STATE=1 WASM_BINDGEN=<path> WASM_OPT=<new folder>/bin/wasm-opt scripts/bundle-web.sh <new folder>
+```
+
+It adds 2 min 52 s to a build on a Mac with Apple silicon that had built none of it, almost
+all of it in Rust. The runners that build a release have fewer cores and take longer.
+[CI](ci.md#jobs) builds it this way on Linux. The Windows installer has
+no web client yet ([#1931](https://github.com/terndotdev/tern/issues/1931)).
+`TERN_WEB_STATE=1 node scripts/smoke-server.mjs … --check-web` checks that the packaged
+server serves the module, and that it compiles.
+
 ### What the page may run
 
-The policy of `tern-server` (`CSP` in `crates/server/src/own/web_client.rs`) lets no page
-compile WebAssembly. Chrome and WebKit both refuse the module under it. A release with
-the module needs `'wasm-unsafe-eval'` in `script-src`:
+The policy of `tern-server` (`CSP` in `crates/server/src/own/web_client.rs`) has
+`'wasm-unsafe-eval'` in `script-src`, as Chrome and WebKit both refuse to compile a module
+without it:
 
 - **It allows** compiling WebAssembly from bytes the page holds. Those can only come from
   the server itself, as `connect-src` and `script-src` stay `'self'`.
@@ -266,15 +354,17 @@ the module needs `'wasm-unsafe-eval'` in `script-src`:
   elsewhere. Those need `'unsafe-eval'`, `'unsafe-inline'` or another source. A module can
   do nothing but what the page's own script hands it.
 
-So someone who can already run a script in the page gains no reach. The server does not
-say it yet, as nothing it serves needs it.
+So someone who can already run a script in the page gains no reach. The policy has it
+already while no release holds a module, so the two need not come together.
 
 ### Measuring
 
 `web/measure-state.ts` serves a page that measures itself and prints what it found.
-Behind it is a made-up server with 1,000 threads, each about 2 KB on the wire as a
-real one. It plays a slow line (1.6 Mbit/s with 150 ms, what developer tools call
-slow 4G) where a step asks for it. With the module built ([Run it](#run-it)):
+Behind it is a made-up server with 1,000 threads, each about 2 KB as a real one, with
+messages of words in no order, which compress less well than sentences do. It plays a slow line
+(1.6 Mbit/s with 150 ms, what developer tools call slow 4G) where a step asks for it: `slow`
+with all compressed as `tern-server` does over plain HTTP, and `plain` with nothing
+compressed. With the module built ([Run it](#run-it)):
 
 ```sh
 cd web && npx vite build --mode state && node measure-state.ts
@@ -307,14 +397,26 @@ worked out every row and card anew for each input and a module of 598 KB
 ([On an iPhone](#on-an-iphone)).
 
 **Until the first list shows**, with an empty cache and 1,000 threads. Their snapshot is
-2.1 MB and is not compressed on the socket, which takes 10.5 s of the slow line with or
-without the module.
+2.1 MB, and 0.4 MB in gzip.
 
 | | Chromium | WebKit |
 | --- | --- | --- |
-| No limit to the line | 0.1 s, the first time 0.4 s | 0.1 s, the first time 0.3 s |
-| Slow 4G, files compressed | 16 s, of which the module 4.1 s | the same |
-| Slow 4G, files as `tern-server` sends them today | 24 s, of which the module 10.3 s | 24 s, of which the module 10.6 s |
+| No limit to the line | 0.2 s, the first time 0.5 s | 0.1 s, the first time 0.4 s |
+| Slow 4G, files and snapshot in gzip, as `tern-server` sends them | 7.3 s, of which the module 4.2 s | 7.3 s, of which the module 4.1 s |
+| Slow 4G with nothing compressed, as before #1900 | 24 s, of which the module 10.3 s | the same |
+
+**Today's client**, which has no module, on the same line with `tern-server` itself and a
+database of 1,000 threads:
+
+| | Chromium | WebKit |
+| --- | --- | --- |
+| 1.20261231.1, which compresses nothing | 17.4 s | 20.0 s |
+| With #1900 | 3.0 s | 5.4 s |
+
+That database is made of copies of a few recorded threads, whose list compresses to 55 KB.
+As long a list of other words takes about 1.6 s more. Chromium took the files in Brotli, as
+it does on this computer, and WebKit in gzip. WebKit loads the script twice on a first
+opening, with either version.
 
 **One input**, with what crosses both ways, and 50 rows in sight or near it:
 
@@ -341,9 +443,14 @@ one. WebKit does not say what scripts hold. The page was never held up for more 
 | | As it is | gzip | Brotli |
 | --- | --- | --- | --- |
 | The module, small before fast (`opt-level = "s"`), which the script builds | 1.97 MB | 765 KB | 570 KB |
+| The same later that day, with #1951 to #1979 | 2.01 MB | 789 KB | 581 KB |
 | The same for the least size (`"z"`) | 1.68 MB | 657 KB | |
 | The module a day before, without the steps of #1567 from #1576 to #1583 | 1.58 MB | 598 KB | 446 KB |
 | The scripts of this page, for comparison | 306 KB | 97 KB | |
+
+**Its limit is 850 KB with gzip.** `scripts/check-web-module.mjs` holds it, and CI fails
+over it ([CI](ci.md#jobs)). When what makes the module larger is worth it, raise the limit in
+the same pull request.
 
 **Why it grew by 167 KB (gzip).** Those steps and #1581 moved rules from the window into
 `tern-state`, and a page gets all of them, also those it has no screen for yet. Almost all
@@ -371,8 +478,8 @@ settings.
 
 - **`opt-level = "z"`** takes off 108 KB (gzip), half a second of slow 4G. It makes a change about
   a third slower, which is 0.3 ms more on the Mac.
-- **Brotli** in place of gzip takes off 195 KB, about 1 s, once `tern-server` compresses
-  its files at all.
+- **Brotli** in place of gzip takes off 208 KB, about 1 s. `tern-server` sends it to who
+  takes it, which over plain HTTP nobody does.
 - **Reading streams without a detour.** An item of the thread list names its kind in a
   field beside its content, so `serde` first reads it into a value of its own and then from
   that. The code for the second way is about 200 KB before `wasm-opt`. Reading the kind
@@ -415,18 +522,16 @@ an acceptable time on a phone over a slow network, and a change drawn within a f
 - **A change** took the phone 1 to 2 ms and showed in the next frame, over HTTPS.
 - **Loading** added 3.2 s to the first opening on slow 4G then, and adds 4.1 s now. Later
   openings can take the module from the cache, as they do today's scripts, until a new
-  version comes. The snapshot is the larger wait, and today's client has that too.
+  version comes. The snapshot was the larger wait then, and today's client had that too.
 
 It stands on these, which come with or before the next step:
 
 1. **HTTPS for an iPhone.** Plain HTTP works but is slow there.
    [Remote access](remote-access.md) is the way to it, and today's client says so.
-2. **Compressed files.** `tern-server` sends its files as they are, which is 10.3 s in
-   place of 4.1 s. It also has to serve `.wasm` and allow it
-   ([What the page may run](#what-the-page-may-run)). Compressing the snapshot on the
-   socket would save more than the module costs.
-3. **A limit to the module's size** that someone watches, as each rule that moves adds to
-   it unseen.
+2. **Compressed files**, which `tern-server` sends since #1900, with the snapshot
+   ([What goes compressed](#what-goes-compressed)). It serves `.wasm` and allows it
+   ([What the page may run](#what-the-page-may-run)).
+3. **A limit to the module's size**, which CI holds ([The module's size](#the-modules-size)).
 
 The alternative is to write the rules again in TypeScript. On 2027-01-01 that was about
 55,000 lines of Rust without their tests, and the 41,000 lines of tests that hold them in
