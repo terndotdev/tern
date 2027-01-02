@@ -9062,7 +9062,7 @@ dependencies = [
 
 [[package]]
 name = "tern"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "embed-resource",
  "gpui-kit",
@@ -9127,7 +9127,7 @@ dependencies = [
 
 [[package]]
 name = "tern-backend"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -9144,7 +9144,7 @@ dependencies = [
 
 [[package]]
 name = "tern-backup"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "serde_json",
  "tern-core",
@@ -9153,7 +9153,7 @@ dependencies = [
 
 [[package]]
 name = "tern-backup-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "gpui-kit",
  "jiff",
@@ -9169,7 +9169,7 @@ dependencies = [
 
 [[package]]
 name = "tern-command-output"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "gpui-kit",
  "serde_json",
@@ -9179,7 +9179,7 @@ dependencies = [
 
 [[package]]
 name = "tern-composer"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "base64 0.23.1",
  "jiff",
@@ -9196,7 +9196,7 @@ dependencies = [
 
 [[package]]
 name = "tern-composer-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "gpui-kit",
  "image",
@@ -9211,7 +9211,7 @@ dependencies = [
 
 [[package]]
 name = "tern-connections"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "async-io",
  "base64 0.23.1",
@@ -9236,7 +9236,7 @@ dependencies = [
 
 [[package]]
 name = "tern-connections-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "gpui-kit",
  "tern-backend",
@@ -9250,7 +9250,7 @@ dependencies = [
 
 [[package]]
 name = "tern-conversation"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "base64 0.23.1",
  "jiff",
@@ -9267,7 +9267,7 @@ dependencies = [
 
 [[package]]
 name = "tern-conversation-interface"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "serde_json",
  "tern-core",
@@ -9277,7 +9277,7 @@ dependencies = [
 
 [[package]]
 name = "tern-conversation-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "gpui-kit",
  "image",
@@ -9301,7 +9301,7 @@ dependencies = [
 
 [[package]]
 name = "tern-core"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -9325,7 +9325,7 @@ dependencies = [
 
 [[package]]
 name = "tern-crash-reports"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "jiff",
  "nix 0.32.0",
@@ -9340,7 +9340,7 @@ dependencies = [
 
 [[package]]
 name = "tern-crash-reports-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "gpui-kit",
  "serde_json",
@@ -9353,7 +9353,7 @@ dependencies = [
 
 [[package]]
 name = "tern-devices"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "futures-util",
  "objc2-core-foundation",
@@ -9372,7 +9372,7 @@ dependencies = [
 
 [[package]]
 name = "tern-devices-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "base64 0.23.1",
  "block2 0.6.2",
@@ -9402,7 +9402,7 @@ dependencies = [
 
 [[package]]
 name = "tern-docker"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "jiff",
  "serde",
@@ -9415,7 +9415,7 @@ dependencies = [
 
 [[package]]
 name = "tern-docker-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "gpui-kit",
  "jiff",
@@ -9428,7 +9428,7 @@ dependencies = [
 
 [[package]]
 name = "tern-explorer"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "serde_json",
  "tern-protocol",
@@ -9436,7 +9436,7 @@ dependencies = [
 
 [[package]]
 name = "tern-explorer-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "gpui-kit",
  "tern-core",
@@ -9448,7 +9448,7 @@ dependencies = [
 
 [[package]]
 name = "tern-git"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "jiff",
  "serde_json",
@@ -9460,7 +9460,7 @@ dependencies = [
 
 [[package]]
 name = "tern-git-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "gpui-kit",
  "jiff",
@@ -9475,11 +9475,11 @@ dependencies = [
 
 [[package]]
 name = "tern-l10n"
-version = "1.20261231.1"
+version = "1.20270103.0"
 
 [[package]]
 name = "tern-listings"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "jiff",
  "serde_json",
@@ -9489,7 +9489,7 @@ dependencies = [
 
 [[package]]
 name = "tern-listings-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "gpui-kit",
  "jiff",
@@ -9503,7 +9503,7 @@ dependencies = [
 
 [[package]]
 name = "tern-mermaid"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "selkie-rs",
  "serde",
@@ -9515,7 +9515,7 @@ dependencies = [
 
 [[package]]
 name = "tern-notifications"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "jiff",
  "serde_json",
@@ -9525,7 +9525,7 @@ dependencies = [
 
 [[package]]
 name = "tern-notifications-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "block2 0.6.2",
  "futures-util",
@@ -9549,7 +9549,7 @@ dependencies = [
 
 [[package]]
 name = "tern-panel-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "gpui-kit",
  "serde_json",
@@ -9561,7 +9561,7 @@ dependencies = [
 
 [[package]]
 name = "tern-preview"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "percent-encoding",
  "serde",
@@ -9576,7 +9576,7 @@ dependencies = [
 
 [[package]]
 name = "tern-preview-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "base64 0.23.1",
  "block2 0.6.2",
@@ -9613,7 +9613,7 @@ dependencies = [
 
 [[package]]
 name = "tern-process-memory"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "nix 0.32.0",
  "sysinfo 0.40.5",
@@ -9622,7 +9622,7 @@ dependencies = [
 
 [[package]]
 name = "tern-protocol"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "regex",
  "serde",
@@ -9631,7 +9631,7 @@ dependencies = [
 
 [[package]]
 name = "tern-providers"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "base64 0.23.1",
  "jiff",
@@ -9652,7 +9652,7 @@ dependencies = [
 
 [[package]]
 name = "tern-providers-interface"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "serde_json",
  "tern-l10n",
@@ -9661,7 +9661,7 @@ dependencies = [
 
 [[package]]
 name = "tern-providers-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "gpui-kit",
  "jiff",
@@ -9678,7 +9678,7 @@ dependencies = [
 
 [[package]]
 name = "tern-scheduled"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "futures-util",
  "jiff",
@@ -9695,7 +9695,7 @@ dependencies = [
 
 [[package]]
 name = "tern-scheduled-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "gpui-kit",
  "jiff",
@@ -9712,7 +9712,7 @@ dependencies = [
 
 [[package]]
 name = "tern-search"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "jiff",
  "serde_json",
@@ -9722,7 +9722,7 @@ dependencies = [
 
 [[package]]
 name = "tern-search-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "gpui-kit",
  "jiff",
@@ -9737,7 +9737,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "aws-lc-rs",
  "bytes",
@@ -9802,7 +9802,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-acp-adapter"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -9829,7 +9829,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-acp-antigravity"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -9852,7 +9852,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-acp-core"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -9873,7 +9873,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-agent-tools"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "base64 0.23.1",
  "jiff",
@@ -9900,7 +9900,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-assets"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "aws-lc-rs",
  "bytes",
@@ -9927,7 +9927,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-auth"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "aws-lc-rs",
  "hyper",
@@ -9948,7 +9948,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-backup"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "flate2",
  "jiff",
@@ -9969,7 +9969,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-bridge"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "futures-util",
  "serde",
@@ -9982,7 +9982,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-claude"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -10006,7 +10006,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-codex"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -10037,7 +10037,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-command-output"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "regex",
  "rusqlite",
@@ -10048,7 +10048,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-devices"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -10082,7 +10082,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-files"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "fff-search",
  "jiff",
@@ -10101,7 +10101,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-ids"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "aws-lc-rs",
  "serde_json",
@@ -10111,7 +10111,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-mcp"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "aws-lc-rs",
  "bytes",
@@ -10130,7 +10130,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-paths"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "nix 0.32.0",
  "same-file",
@@ -10141,7 +10141,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-process"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "tempfile",
  "tokio",
@@ -10150,7 +10150,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-projection"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "jiff",
  "regex",
@@ -10172,7 +10172,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-projection-model"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "jiff",
  "markdown",
@@ -10187,7 +10187,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-projects"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "jiff",
  "regex",
@@ -10212,7 +10212,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-provider"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "futures-util",
  "jiff",
@@ -10233,7 +10233,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-providers"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -10273,7 +10273,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-scheduled"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "jiff",
  "rusqlite",
@@ -10297,7 +10297,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-settings-secrets"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -10309,11 +10309,11 @@ dependencies = [
 
 [[package]]
 name = "tern-server-stand-ins"
-version = "1.20261231.1"
+version = "1.20270103.0"
 
 [[package]]
 name = "tern-server-store"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "aws-lc-rs",
  "jiff",
@@ -10335,7 +10335,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-terminals"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -10369,7 +10369,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-text-generation"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -10391,7 +10391,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-thread-commands-model"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "serde_json",
  "tern-server-projection-model",
@@ -10401,7 +10401,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-thread-plan-model"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "icu_normalizer",
  "serde_json",
@@ -10413,7 +10413,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-thread-runs-model"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "jiff",
  "serde_json",
@@ -10424,7 +10424,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-threads"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "futures-util",
  "jiff",
@@ -10453,7 +10453,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-threads-model"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "regex",
  "serde_json",
@@ -10465,7 +10465,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-usage"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "bytes",
  "http-body-util",
@@ -10491,7 +10491,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-vcs"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "aws-lc-rs",
  "bytes",
@@ -10530,7 +10530,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-wire"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "aws-lc-rs",
  "bytes",
@@ -10544,7 +10544,7 @@ dependencies = [
 
 [[package]]
 name = "tern-server-workflow-model"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "jiff",
  "serde",
@@ -10553,7 +10553,7 @@ dependencies = [
 
 [[package]]
 name = "tern-shortcuts-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "gpui-kit",
  "serde_json",
@@ -10565,7 +10565,7 @@ dependencies = [
 
 [[package]]
 name = "tern-sidebar"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "jiff",
  "serde",
@@ -10581,14 +10581,14 @@ dependencies = [
 
 [[package]]
 name = "tern-sidebar-interface"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "gpui-kit",
 ]
 
 [[package]]
 name = "tern-sidebar-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "gpui-kit",
  "jiff",
@@ -10601,7 +10601,7 @@ dependencies = [
 
 [[package]]
 name = "tern-state"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "jiff",
  "serde_json",
@@ -10625,7 +10625,7 @@ dependencies = [
 
 [[package]]
 name = "tern-terminal"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "alacritty_terminal",
  "serde_json",
@@ -10637,7 +10637,7 @@ dependencies = [
 
 [[package]]
 name = "tern-terminal-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "gpui-kit",
  "tern-backend",
@@ -10649,7 +10649,7 @@ dependencies = [
 
 [[package]]
 name = "tern-themes-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "gpui-kit",
  "serde_json",
@@ -10662,7 +10662,7 @@ dependencies = [
 
 [[package]]
 name = "tern-thread-panel"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "jiff",
  "serde_json",
@@ -10675,7 +10675,7 @@ dependencies = [
 
 [[package]]
 name = "tern-thread-panel-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "gpui-kit",
  "jiff",
@@ -10689,7 +10689,7 @@ dependencies = [
 
 [[package]]
 name = "tern-ui"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "arboard",
  "gpui-kit",
@@ -10703,7 +10703,7 @@ dependencies = [
 
 [[package]]
 name = "tern-updater"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -10716,7 +10716,7 @@ dependencies = [
 
 [[package]]
 name = "tern-updater-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "gpui-kit",
  "tern-l10n",
@@ -10726,7 +10726,7 @@ dependencies = [
 
 [[package]]
 name = "tern-usage"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "jiff",
  "serde_json",
@@ -10737,7 +10737,7 @@ dependencies = [
 
 [[package]]
 name = "tern-usage-view"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "gpui-kit",
  "jiff",
@@ -10751,7 +10751,7 @@ dependencies = [
 
 [[package]]
 name = "tern-web"
-version = "1.20261231.1"
+version = "1.20270103.0"
 dependencies = [
  "jiff",
  "serde",
