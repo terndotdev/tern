@@ -9223,6 +9223,7 @@ dependencies = [
  "serde_json",
  "tern-backend",
  "tern-core",
+ "tern-l10n",
  "tern-protocol",
  "thiserror 2.0.31",
  "tokio",
@@ -9430,6 +9431,7 @@ name = "tern-explorer"
 version = "1.20261231.1"
 dependencies = [
  "serde_json",
+ "tern-l10n",
  "tern-protocol",
 ]
 
@@ -9716,6 +9718,7 @@ dependencies = [
  "jiff",
  "serde_json",
  "tern-core",
+ "tern-l10n",
  "tern-protocol",
 ]
 
@@ -10630,6 +10633,7 @@ dependencies = [
  "serde_json",
  "tern-backend",
  "tern-core",
+ "tern-l10n",
  "tern-protocol",
  "tokio",
 ]

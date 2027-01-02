@@ -459,11 +459,11 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # tern-web, tern-listings and the crates under them, which are the desktop's
-  # rules, and tern-mermaid, which draws diagrams, build for a browser
-  # (wasm32-unknown-unknown) without a warning, and the tests of the crates named
-  # below pass there, in Node (docs/web.md). BROWSER in scripts/ci-changes.py names
-  # what the first step builds. Then the module of tern-mermaid, which no client
+  # tern-web, tern-listings, tern-explorer, tern-search and the crates under them,
+  # which are the desktop's rules, and tern-mermaid, which draws diagrams, build for
+  # a browser (wasm32-unknown-unknown) without a warning, and the tests of the crates
+  # named below pass there, in Node (docs/web.md). BROWSER in scripts/ci-changes.py
+  # names what the first step builds. Then the module of tern-mermaid, which no client
   # loads yet, draws as built and keeps to its size.
   common-wasm:
     needs: changes
@@ -485,10 +485,13 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 26.13.1
-      - run: cargo clippy -p tern-web -p tern-mermaid -p tern-listings --locked --target wasm32-unknown-unknown
+      - run: |
+          cargo clippy -p tern-web -p tern-mermaid -p tern-listings -p tern-explorer -p tern-search --locked \
+            --target wasm32-unknown-unknown
       - run: |
           cargo test -p tern-state -p tern-web -p tern-mermaid -p tern-listings -p tern-scheduled \
-            -p tern-usage --lib --locked --target wasm32-unknown-unknown
+            -p tern-usage -p tern-connections -p tern-explorer -p tern-search -p tern-terminal \
+            --lib --locked --target wasm32-unknown-unknown
       - env:
           WASM_BINDGEN: ${{ runner.temp }}/web-tools/wasm-bindgen/wasm-bindgen
           WASM_OPT: ${{ runner.temp }}/web-tools/binaryen/bin/wasm-opt

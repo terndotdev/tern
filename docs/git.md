@@ -9,7 +9,7 @@ A feature usually splits like this:
 1. Wire types in `crates/protocol`.
 2. Logic and its tests in `crates/core`, or in the feature's own crate (`docs/crates.md`).
 3. The UI in the feature's view crate (`crates/<feature>-view`), and its wiring in `crates/app`, which only composes.
-4. English and Korean text in the view crate's `src/text.rs`, or in `crates/app/src/l10n.rs` for a view the app draws, when the UI step does not already carry it ([l10n](l10n.md)).
+4. English and Korean text in the `src/text.rs` of the feature's view or logic crate, or in `crates/app/src/l10n.rs` for a view the app draws, when the UI step does not already carry it ([l10n](l10n.md)).
 
 A server change, such as a new method or a change to an agent's adapter, usually splits like this:
 

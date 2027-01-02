@@ -21,11 +21,15 @@ if (!program) {
 	process.exit(2);
 }
 
-// The test is further down the stack than the ten frames Node keeps.
-Error.stackTraceLimit = 100;
-const folder = mkdtempSync(join(tmpdir(), "tern-wasm-test-"));
-let failed = false;
-try {
+/** The harness's `main`, ready to run. */
+function load() {
+	const compiled = new WebAssembly.Module(readFileSync(program));
+	// A crate without wasm-bindgen under it, such as tern-explorer, asks nothing of JavaScript, and
+	// wasm-bindgen refuses a program that has nothing of its own.
+	if (WebAssembly.Module.imports(compiled).length === 0) {
+		const { exports } = new WebAssembly.Instance(compiled);
+		return () => exports.main(0, 0);
+	}
 	const bindgen = process.env.WASM_BINDGEN || "wasm-bindgen";
 	const made = spawnSync(
 		bindgen,
@@ -37,7 +41,15 @@ try {
 	// It gives a page the functions marked for it alone, and the harness's `main` is not.
 	const module = join(folder, "test.js");
 	writeFileSync(module, `${readFileSync(module, "utf8")}\nexports.main = () => wasm.main(0, 0);\n`);
-	const { main } = createRequire(import.meta.url)(module);
+	return createRequire(import.meta.url)(module).main;
+}
+
+// The test is further down the stack than the ten frames Node keeps.
+Error.stackTraceLimit = 100;
+const folder = mkdtempSync(join(tmpdir(), "tern-wasm-test-"));
+let failed = false;
+try {
+	const main = load();
 	const began = performance.now();
 	const status = main();
 	if (status !== 0) throw new Error(`the tests ended with ${status}`);
@@ -45,8 +57,9 @@ try {
 } catch (error) {
 	failed = true;
 	const stack = String(error?.stack ?? error).split("\n");
-	// Of the many frames only those in tern's own crates lead to the test.
-	const own = stack.flatMap((line) => line.match(/\.wasm\.(<?tern_\S+)/)?.[1] ?? []);
+	// Of the many frames only those in tern's own crates lead to the test. wasm-bindgen writes their
+	// names out. Without it they are as the compiler encodes them, `_RNvN…13tern_explorer5order…`.
+	const own = stack.flatMap((line) => line.match(/\.wasm\.(?:_RNv[NM]\S*?)?(<?tern_\S+)/)?.[1] ?? []);
 	console.error([stack[0], ...own.map((name) => `    in ${name}`)].join("\n"));
 } finally {
 	rmSync(folder, { recursive: true, force: true });

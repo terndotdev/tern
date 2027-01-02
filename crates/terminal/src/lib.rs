@@ -7,7 +7,8 @@
 //! it, so a terminal works the same on a remote server and comes back after
 //! a reconnect from the history the server replays. This module keeps what
 //! the client decides: which terminals a thread has, what keys send, how
-//! many cells fit, how output is batched, and the emulated screen.
+//! many cells fit, how output is batched, the emulated screen, and the
+//! terminal views' text (`text`).
 
 pub mod batch;
 #[cfg(not(target_family = "wasm"))]
@@ -19,6 +20,7 @@ pub mod server;
 pub mod sessions;
 #[cfg(feature = "testing")]
 pub mod testing;
+pub mod text;
 
 #[cfg(not(target_family = "wasm"))]
 pub use emulator::{Cursor, CursorShape, Emulator, Frame, Palette, SelectionKind, Span};

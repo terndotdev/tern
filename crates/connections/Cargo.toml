@@ -16,6 +16,7 @@ part = "logic"
 serde.workspace = true
 serde_json.workspace = true
 tern-core.workspace = true
+tern-l10n.workspace = true
 tern-protocol.workspace = true
 thiserror.workspace = true
 url.workspace = true
@@ -26,8 +27,9 @@ uuid.workspace = true
 tokio.workspace = true
 ureq.workspace = true
 
-# Tests play a server on another computer, behind TLS.
-[dev-dependencies]
+# Tests play a server on another computer, behind TLS, which a browser's build
+# of the other tests does without.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 base64.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 tern-backend.workspace = true
