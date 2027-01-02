@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"context"
 	"net"
 	"net/netip"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // sockets is what a process has open: what it listens on, and who it is connected to.
@@ -65,8 +67,12 @@ func TestAPortThatIsOpenIsSeen(t *testing.T) {
 	}
 }
 
+// output runs one of the system's tools. One that hangs would keep a test from ever ending.
 func output(name string, arguments ...string) (string, error) {
-	cmd := exec.Command(name, arguments...)
+	ctx, cancel := context.WithTimeout(context.Background(), patience)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, name, arguments...)
+	cmd.WaitDelay = time.Second
 	hide(cmd)
 	out, err := cmd.Output()
 	return string(out), err

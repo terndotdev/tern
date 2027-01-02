@@ -323,7 +323,10 @@ func TestItEndsWhenItsParentIsKilled(t *testing.T) {
 	first.stop(t)
 
 	self := must[string](t)(os.Executable())
-	parent := exec.Command(self, append([]string{asParent, program, p.home, p.s.secretText()}, p.arguments()...)...)
+	// Without the limit, one that says nothing would outlive the test, and keep its helper.
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	parent := exec.CommandContext(ctx, self, append([]string{asParent, program, p.home, p.s.secretText()}, p.arguments()...)...)
 	hide(parent)
 	out := must[io.ReadCloser](t)(parent.StdoutPipe())
 	if err := parent.Start(); err != nil {
@@ -333,6 +336,7 @@ func TestItEndsWhenItsParentIsKilled(t *testing.T) {
 	_, err := fmt.Fscan(out, &pid)
 	if err != nil {
 		parent.Process.Kill()
+		parent.Wait()
 		t.Fatalf("the parent has no helper: %v", err)
 	}
 	ended := must[<-chan struct{}](t)(hasEnded(pid))

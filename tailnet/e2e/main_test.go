@@ -5,6 +5,7 @@
 package e2e
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log"
@@ -14,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"tailscale.com/envknob"
 
@@ -65,7 +67,12 @@ func run(m *testing.M) (int, error) {
 	if err != nil {
 		return 1, err
 	}
-	build := exec.Command("go", "build", "-trimpath", "-tags", tags, "-o", program, "github.com/terndotdev/tern/tailnet")
+	// The time limit of `go test` starts with the tests, so this needs one of its own. A build from
+	// nothing takes a few minutes.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	build := exec.CommandContext(ctx, "go", "build", "-trimpath", "-tags", tags, "-o", program, "github.com/terndotdev/tern/tailnet")
+	build.WaitDelay = 10 * time.Second // For a compiler it started, which holds its output open.
 	if said, err := build.CombinedOutput(); err != nil {
 		return 1, fmt.Errorf("the helper does not build: %w\n%s", err, said)
 	}

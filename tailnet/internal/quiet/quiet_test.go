@@ -2,6 +2,7 @@ package quiet
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"go/ast"
 	"go/parser"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAListenerIsRefusedBeforeItIsBound(t *testing.T) {
@@ -34,7 +36,9 @@ func TestAListenerIsRefusedBeforeItIsBound(t *testing.T) {
 // Nothing else fails when a new version of Tailscale renames the variable or stops calling it: the
 // program builds, and opens a port.
 func TestTailscaleStillAsksBeforeItListens(t *testing.T) {
-	out, err := exec.Command("go", "list", "-f", "{{.Dir}}", "tailscale.com/ipn/ipnlocal").Output()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "go", "list", "-f", "{{.Dir}}", "tailscale.com/ipn/ipnlocal").Output()
 	if err != nil {
 		t.Fatalf("go list does not find Tailscale's source: %v", err)
 	}
