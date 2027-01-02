@@ -1,4 +1,5 @@
-//! The conversation: the open thread's state as its stream builds it, its
+//! The conversation: the open thread's state as its stream builds it, what is
+//! open in it with its rows in the order they are drawn, its
 //! timeline and work log, messages, tool output, MCP notices, the MCP
 //! servers settings' form as a draft, Markdown,
 //! rewinds, questions, the chips in a user message's text, finding text in it, the messages on their way to the server, what the window has to know of it, the context meter, the image
@@ -33,6 +34,7 @@ pub mod open_in;
 pub mod outbox;
 pub mod own_tools;
 pub mod questions;
+pub mod reading;
 pub mod rewind;
 pub mod side_chat;
 #[cfg(any(test, feature = "testing"))]

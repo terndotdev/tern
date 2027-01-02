@@ -9256,6 +9256,7 @@ dependencies = [
  "jiff",
  "markdown",
  "serde_json",
+ "tern-command-output",
  "tern-conversation-interface",
  "tern-core",
  "tern-l10n",
