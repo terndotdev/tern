@@ -177,7 +177,7 @@ The Usage page's "한도" tab shows the comparison (`docs/ui.md`, "Usage page"),
 
 A saved Claude account can show the last successful reading matched to its sign-in, including any model-specific windows. Older saved readings may only have shared windows. The view labels cached readings and dates each known reset. It keeps the recorded percentage visible after a reset and marks that window as elapsed while it waits for a new reading.
 
-The comparison uses the same display bands as the thread panel: a warning begins at 80% and a window is near its limit at 90%. The Claude switching rules above still govern automatic switching.
+The comparison colors a window as the thread panel does, by its pace where it has one and by the share used otherwise (`docs/ui.md`, "Usage limits"). The Claude switching rules above still govern automatic switching.
 
 ## Moving from the old sign-ins
 
