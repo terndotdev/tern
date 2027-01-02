@@ -19,6 +19,7 @@ use tern_protocol::device::{
 use tern_ui::shortcut::PRIMARY_IS_CONTROL;
 
 use super::DevicePanel;
+use super::rail::following;
 use crate::{input_language, prefs};
 
 pub(super) use language::Language;
@@ -240,9 +241,7 @@ impl DevicePanel {
                                 this.detail = Some(detail);
                                 this.note_picked(cx);
                             }
-                            Err(error) => {
-                                this.settings_error = Some(this.call_error(&error, cx));
-                            }
+                            Err(error) => this.set_settings_error(&error, cx),
                         }
                         cx.notify();
                     });
@@ -266,22 +265,11 @@ pub(super) fn keyboard_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let Some(open) = panel.upgrade() else {
-        return menu;
-    };
-    let mut shown = open.read(cx).keyboard_in_use();
-    let menu = fill_keyboard_menu(menu, shown, panel, cx);
-    let following = cx.observe_in(&open, window, move |menu, open, window, cx| {
-        let now = open.read(cx).keyboard_in_use();
-        if now != shown {
-            shown = now;
-            menu.rebuild(window, cx, |menu, _, cx| {
-                fill_keyboard_menu(menu, shown, &open.downgrade(), cx)
-            });
-        }
-    });
-    cx.on_release(move |_, _| drop(following)).detach();
-    menu
+    let in_use = |panel: &DevicePanel, _: &App| panel.keyboard_in_use();
+    following(menu, panel, in_use, window, cx, |menu, open, _, cx| {
+        let shown = open.read(cx).keyboard_in_use();
+        fill_keyboard_menu(menu, shown, &open.downgrade(), cx)
+    })
 }
 
 fn fill_keyboard_menu(

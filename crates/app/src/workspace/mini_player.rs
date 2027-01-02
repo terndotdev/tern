@@ -31,6 +31,7 @@ impl Workspace {
                 player: card.clone(),
                 screen: self.stage.devices.screen_of(&card.source)?,
                 in_window: self.state.in_window(&card.source),
+                tools_open: self.state.shows_tools(&card.source),
             })
         });
         let asks = self.sending(|ask| ask, Self::take_player_ask, cx);

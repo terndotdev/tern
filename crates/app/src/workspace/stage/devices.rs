@@ -4,7 +4,7 @@
 use gpui_kit::{Entity, Subscription, WeakEntity};
 use tern_devices::DeviceKey;
 use tern_devices::mini_player::Source;
-use tern_devices_view::device_panel::DevicePanel;
+use tern_devices_view::device_panel::{DevicePanel, DeviceTools};
 use tern_devices_view::device_setup::DeviceSetup;
 #[cfg(target_os = "macos")]
 use tern_devices_view::mac_app_panel::MacAppPanel;
@@ -18,12 +18,14 @@ use crate::workspace::mini_player::Player;
 pub(in crate::workspace) struct ShownDevice {
     pub(in crate::workspace) device: DeviceKey,
     pub(in crate::workspace) panel: Entity<DevicePanel>,
-    pub(in crate::workspace) _events: [Subscription; 6],
+    pub(in crate::workspace) _events: [Subscription; 7],
 }
 
 pub(in crate::workspace) struct Devices {
     /// In the order they came to show.
     pub(in crate::workspace) shown: Vec<ShownDevice>,
+    /// The tools of the device they have a tab for in the panel on screen.
+    pub(in crate::workspace) tools: Option<Entity<DeviceTools>>,
     /// The setup of a server's devices, while it is open, and which server's.
     pub(in crate::workspace) setup: Option<(ServerId, WeakEntity<DeviceSetup>)>,
     /// Draws the card of the thread on screen and the window of a screen.
@@ -38,6 +40,7 @@ impl Devices {
     pub(in crate::workspace) fn new(player: Player) -> Self {
         Self {
             shown: Vec::new(),
+            tools: None,
             setup: None,
             player,
             #[cfg(target_os = "macos")]

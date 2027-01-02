@@ -4,9 +4,10 @@ use gpui_kit::{
     AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, RenderImage,
     Styled as _, TestAppContext, VisualTestContext, Window, div, px, size,
 };
+use tern_devices::server::DeviceCallError;
 use tern_protocol::device::{DeviceKeyboard, DevicePlatform};
 
-use super::{DevicePanel, PanelDevice};
+use super::{DevicePanel, NoteCame, PanelDevice};
 use crate::prefs::Prefs;
 
 /// A window with the tab of a device, until it is closed.
@@ -100,4 +101,29 @@ fn a_closed_tab_lets_go_of_its_frame(cx: &mut TestAppContext) {
     let left: Vec<_> = kept.iter().map(Arc::downgrade).collect();
     drop(kept);
     assert!(left.iter().all(|image| image.upgrade().is_none()));
+}
+
+#[gpui_kit::test]
+fn a_note_is_taken_as_it_came_and_not_one_from_before(cx: &mut TestAppContext) {
+    let (tab, cx) = tab(900., cx);
+    let panel = tab.read_with(cx, |tab, _| tab.open.clone().unwrap());
+    let failed = |why: &str| DeviceCallError::Other(why.into());
+    panel.update(cx, |panel, cx| {
+        // The tab shows it over the screen, and the user leaves it there.
+        panel.set_error(&failed("the device stays on"), cx);
+        let _ = panel.finish_action(Err(failed("the setting stays")), cx);
+        // The tools say that themselves, to who sees them.
+        assert!(panel.take_note(NoteCame::SettingFailed, true, cx).is_none());
+        let (setting, is_failure) = panel.take_note(NoteCame::SettingFailed, false, cx).unwrap();
+        assert!(
+            setting.contains("the setting stays") && is_failure,
+            "{setting}"
+        );
+        let (before, _) = panel.take_note(NoteCame::Note, false, cx).unwrap();
+        assert!(before.contains("the device stays on"), "{before}");
+        // Each is said once.
+        for came in [NoteCame::SettingFailed, NoteCame::Note] {
+            assert!(panel.take_note(came, false, cx).is_none(), "{came:?}");
+        }
+    });
 }

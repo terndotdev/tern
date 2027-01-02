@@ -1,8 +1,9 @@
 //! The floating player over the conversation, as upstream's preview mini
 //! player: a card with a screen the thread shows, such as its device, kept
-//! in view while the panel is put away. The user moves it by its pill and
-//! resizes it from its edges and corners. Only the screen scales: the pill
-//! keeps its size at every size of the card.
+//! in view while the panel is put away. The user resizes it from its edges and
+//! corners, and moves it by the remote beside it (`remote`), which has the
+//! screen's buttons and keeps its size at every size of the card. Upstream has
+//! a pill over the screen in its place, which covers what an app has there.
 //!
 //! A screen also opens in a window of its own, as upstream's separate
 //! preview window: small and above other apps where the desktop allows. It
@@ -15,20 +16,22 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_devices::apart::{CardAct, ScreenWindow, WindowId};
 use tern_devices::mini_player::{self, Card, Edge, Left, Player, Source};
+use tern_devices::remote::{self as beside, CARD_REACH};
 use tern_ui::Sends;
-use tern_ui::look::{self, Lucide};
 use tern_ui::resize::DragUntilRelease as _;
 
 use crate::corners;
-use crate::device_panel::DevicePanel;
+use crate::device_panel::{self, DevicePanel};
 #[cfg(target_os = "macos")]
-use crate::mac_app_panel::MacAppPanel;
+use crate::mac_app_panel::{self, MacAppPanel};
 use crate::place::{Place, placed};
+use crate::remote::{Given, OWN_BUTTONS, OfCard, Remote};
 use crate::text::t;
 
 #[cfg(target_os = "linux")]
@@ -40,12 +43,8 @@ mod windows;
 #[derive(Clone)]
 pub struct PlayerDrag;
 
-/// The group the player's parts show on hover in.
-const GROUP: &str = "mini-player";
 /// How far the resize handles reach past the player's edges.
-const HANDLE: f32 = 4.;
-/// The least space between the pill and the screen's top right corner.
-const PILL_INSET: f32 = 6.;
+const HANDLE: f32 = CARD_REACH;
 /// How wide a separate window starts, and the smallest it gets.
 const WINDOW_WIDTH: f32 = 320.;
 const WINDOW_MIN: (f32, f32) = (240., 160.);
@@ -77,6 +76,8 @@ pub struct CardShown<T> {
     pub screen: Screen,
     /// Whether that shows in a window of its own too.
     pub in_window: bool,
+    /// Whether the user sees the tools of its device in the panel.
+    pub tools_open: bool,
 }
 
 /// What draws the card of the thread on screen and the separate window, and a drag on the
@@ -85,6 +86,8 @@ pub struct MiniPlayer<T> {
     /// What draws the card's screen, its own view so that the screen's
     /// frames redraw it alone.
     view: Option<Entity<ScreenView>>,
+    /// The remote beside the card on screen, also while it does not show.
+    remote: Option<Entity<Remote>>,
     /// The conversation area the card floats over, as last laid out, in
     /// window coordinates.
     area: Rc<Cell<Bounds<Pixels>>>,
@@ -118,6 +121,7 @@ impl<T: Clone + PartialEq + 'static> MiniPlayer<T> {
     pub fn new(composer: Rc<Cell<Bounds<Pixels>>>) -> Self {
         Self {
             view: None,
+            remote: None,
             area: Rc::default(),
             seen_composer: Rc::default(),
             composer,
@@ -247,9 +251,15 @@ impl<T: Clone + PartialEq + 'static> MiniPlayer<T> {
         self.drag = Some(Drag { press, left: None });
     }
 
+    /// The drag, once it moved the card. A press that is let go before that is not told of, so
+    /// it stays until the next one.
+    fn moved(&self) -> Option<&Drag<T>> {
+        self.drag.as_ref().filter(|drag| drag.left.is_some())
+    }
+
     /// `card` where a drag has it by now.
     fn as_dragged(&self, mut card: Player) -> Player {
-        if let Some(left) = self.drag.as_ref().and_then(|drag| drag.left) {
+        if let Some(left) = self.moved().and_then(|drag| drag.left) {
             card.place(left);
         }
         card
@@ -281,7 +291,10 @@ impl<T: Clone + PartialEq + 'static> MiniPlayer<T> {
         let (frame, aspect) = (press.frame, press.aspect);
         *left = Some(match press.edge {
             None => Left::At(mini_player::drag(frame, delta, area)),
-            Some(edge) => Left::Resized(mini_player::resize(frame, edge, delta, aspect, area)),
+            Some(edge) => {
+                let size = press.remote;
+                Left::Resized(beside::resize(frame, edge, delta, aspect, area, size))
+            }
         });
         true
     }
@@ -303,6 +316,7 @@ impl<T: Clone + PartialEq + 'static> MiniPlayer<T> {
         {
             let area = self.room();
             let frame = mini_player::layout(&card, press.aspect, area);
+            let frame = beside::Both::new(frame, press.aspect, area, press.remote).card();
             let settled = mini_player::settle(frame, edge, press.aspect, aspect, area);
             left = settled.map(Left::Resized).or(left);
         }
@@ -321,6 +335,9 @@ impl<T: Clone + PartialEq + 'static> MiniPlayer<T> {
         cx: &mut App,
     ) -> AnyElement {
         let player = card.and_then(|card| self.draw_card(card, asks, cx));
+        if player.is_none() {
+            self.remote = None;
+        }
         let (area, seen) = (self.area.clone(), self.seen_composer.clone());
         let composer = self.composer.clone();
         div()
@@ -349,6 +366,8 @@ impl<T: Clone + PartialEq + 'static> MiniPlayer<T> {
                 .size_full(),
             )
             .children(player)
+            // After the card, whose input it hears of.
+            .children(self.remote.clone())
             .into_any_element()
     }
 
@@ -369,7 +388,8 @@ impl<T: Clone + PartialEq + 'static> MiniPlayer<T> {
         }
     }
 
-    /// The card: its screen at its place and size, with its pill and resize handles.
+    /// The card: its screen at its place and size, with its resize handles. Its remote is
+    /// laid out with it.
     fn draw_card(
         &mut self,
         card: CardShown<T>,
@@ -381,10 +401,11 @@ impl<T: Clone + PartialEq + 'static> MiniPlayer<T> {
             player,
             screen,
             in_window,
+            tools_open,
         } = card;
         let player = self.as_dragged(player);
         // A resize keeps the shape it began with, should the screen turn.
-        let resized = self.drag.as_ref().map(|drag| &drag.press);
+        let resized = self.moved().map(|drag| &drag.press);
         let resized = resized.filter(|press| press.edge.is_some() && press.source == player.source);
         let aspect = match resized {
             Some(press) => press.aspect,
@@ -395,13 +416,18 @@ impl<T: Clone + PartialEq + 'static> MiniPlayer<T> {
             return None;
         }
         let frame = mini_player::layout(&player, aspect, area);
+        let size = beside::size(OWN_BUTTONS + screen.remote_len(cx), area);
+        let remote = self.remote.take();
+        let remote = remote.filter(|remote| remote.read(cx).is_of(&screen));
+        let beside = beside::Both::new(frame, aspect, area, size);
+        let frame = beside.card();
         let card = screen.card(frame.size(), cx);
         let view = match &self.view {
             Some(view) if view.read(cx).screen.id() == screen.id() => {
                 view.clone().into_any_element()
             }
             _ => {
-                let view = cx.new(|cx| ScreenView::new(screen, true, cx));
+                let view = cx.new(|cx| ScreenView::new(screen.clone(), true, cx));
                 self.view = Some(view.clone());
                 view.into_any_element()
             }
@@ -415,21 +441,45 @@ impl<T: Clone + PartialEq + 'static> MiniPlayer<T> {
                 pointer,
                 frame,
                 aspect,
+                remote: size,
             }
         };
+        let given = Given {
+            beside,
+            card: OfCard {
+                act: Rc::new({
+                    let (asks, thread, source) =
+                        (asks.clone(), thread.clone(), player.source.clone());
+                    move |act, cx| {
+                        let (thread, source) = (thread.clone(), source.clone());
+                        let of_card = Ask::OfCard {
+                            thread,
+                            source,
+                            act,
+                        };
+                        asks.send(of_card, cx);
+                    }
+                }),
+                in_window,
+                tools_open,
+            },
+            dragged: self.moved().is_some(),
+            press: Rc::new({
+                let (asks, press) = (asks.clone(), press(None));
+                move |pointer, cx| asks.send(Ask::Drag(press(pointer)), cx)
+            }),
+        };
+        self.remote = Some(match remote {
+            Some(remote) => {
+                remote.update(cx, |remote, _| remote.give(given));
+                remote
+            }
+            None => cx.new(|cx| Remote::new(screen, given, cx)),
+        });
         let handles: Vec<_> = Edge::ALL
             .into_iter()
             .map(|edge| render_handle(edge, press(Some(edge)), asks))
             .collect();
-        let pill = render_pill(
-            &thread,
-            &player.source,
-            in_window,
-            press(None),
-            card.radii[1],
-            asks,
-            cx,
-        );
         let theme = cx.theme();
         let shown = div().size_full().child(view);
         // A device in its frame has an outline and a shadow of its own. The screen
@@ -454,7 +504,6 @@ impl<T: Clone + PartialEq + 'static> MiniPlayer<T> {
             div()
                 .id("mini-player")
                 .debug_selector(|| "mini-player".into())
-                .group(GROUP)
                 .absolute()
                 .left(px(frame.x))
                 .top(px(frame.y))
@@ -465,8 +514,6 @@ impl<T: Clone + PartialEq + 'static> MiniPlayer<T> {
                 .occlude()
                 .child(shown)
                 .children(border)
-                // Inside the screen, not over the bezel.
-                .child(placed(card.screen).child(pill))
                 // On the edges of the device's body, which its buttons reach past.
                 .child(placed(card.body).children(handles))
                 .into_any_element(),
@@ -530,6 +577,8 @@ pub struct Press<T> {
     frame: mini_player::Frame,
     /// The picture's shape as it was pressed, kept until the drag ends.
     aspect: f32,
+    /// How big the remote is that the card keeps room for.
+    remote: mini_player::Size,
 }
 
 struct Drag<T> {
@@ -548,7 +597,7 @@ pub enum Screen {
 }
 
 impl Screen {
-    fn id(&self) -> EntityId {
+    pub(crate) fn id(&self) -> EntityId {
         match self {
             Screen::Device(panel) => panel.entity_id(),
             #[cfg(target_os = "macos")]
@@ -586,6 +635,101 @@ impl Screen {
             Screen::Device(panel) => panel.read(cx).card(size, cx),
             #[cfg(target_os = "macos")]
             Screen::MacApp(_) => Card::bare(size, mini_player::corner_radii([0.; 4])),
+        }
+    }
+
+    /// How many buttons of the screen its remote has.
+    fn remote_len(&self, cx: &App) -> usize {
+        match self {
+            Screen::Device(panel) => panel.read(cx).remote_len(cx),
+            #[cfg(target_os = "macos")]
+            Screen::MacApp(_) => MacAppPanel::REMOTE_LEN,
+        }
+    }
+
+    /// The remote's buttons of the screen, from top to bottom, for the remote of `card`.
+    pub(crate) fn remote_buttons(&self, card: &OfCard, cx: &mut App) -> Vec<AnyElement> {
+        match self {
+            Screen::Device(panel) => panel.update(cx, |panel, cx| panel.remote_buttons(card, cx)),
+            #[cfg(target_os = "macos")]
+            Screen::MacApp(panel) => panel.update(cx, |panel, cx| panel.remote_buttons(cx)),
+        }
+    }
+
+    /// Fills the menu of the remote of `card`.
+    pub(crate) fn remote_menu(
+        &self,
+        menu: PopupMenu,
+        card: &OfCard,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        match self {
+            Screen::Device(panel) => {
+                device_panel::remote_menu(menu, &panel.downgrade(), card, window, cx)
+            }
+            #[cfg(target_os = "macos")]
+            Screen::MacApp(panel) => mac_app_panel::remote_menu(menu, panel, card, cx),
+        }
+    }
+
+    pub(crate) fn remote_menu_opened(&self, cx: &mut App) {
+        match self {
+            Screen::Device(panel) => {
+                panel.update(cx, |panel, cx| panel.remote_menu_opened(cx));
+            }
+            // It reads what its menu shows by itself.
+            #[cfg(target_os = "macos")]
+            Screen::MacApp(_) => {}
+        }
+    }
+
+    /// What the remote's menu is called.
+    pub(crate) fn more_label(&self, cx: &App) -> &'static str {
+        match self {
+            Screen::Device(_) => t(cx).rail.more,
+            #[cfg(target_os = "macos")]
+            Screen::MacApp(_) => t(cx).mac_app.more,
+        }
+    }
+
+    /// Whether a touch goes on that began on the screen.
+    pub(crate) fn is_touched(&self, cx: &App) -> bool {
+        match self {
+            Screen::Device(panel) => panel.read(cx).is_touched(),
+            #[cfg(target_os = "macos")]
+            Screen::MacApp(panel) => panel.read(cx).is_pressed(),
+        }
+    }
+
+    /// Draws the remote again as its buttons look different, which the window need not be
+    /// drawn again for.
+    pub(crate) fn watch_remote(&self, cx: &mut Context<Remote>) -> Subscription {
+        match self {
+            Screen::Device(panel) => {
+                let look =
+                    |panel: &DevicePanel, cx: &App| (panel.remote_look(cx), panel.is_touched());
+                let mut before = look(panel.read(cx), cx);
+                cx.observe(panel, move |_, panel, cx| {
+                    let now = look(panel.read(cx), cx);
+                    if now != before {
+                        before = now;
+                        cx.notify();
+                    }
+                })
+            }
+            #[cfg(target_os = "macos")]
+            Screen::MacApp(panel) => {
+                let look = |panel: &MacAppPanel| (panel.remote_look(), panel.is_pressed());
+                let mut before = look(panel.read(cx));
+                cx.observe(panel, move |_, panel, cx| {
+                    let now = look(panel.read(cx));
+                    if now != before {
+                        before = now;
+                        cx.notify();
+                    }
+                })
+            }
         }
     }
 
@@ -628,106 +772,6 @@ impl Screen {
             Screen::MacApp(panel) => panel.update(cx, |panel, cx| panel.screen(place, card, cx)),
         }
     }
-}
-
-/// The actions over the screen's top right corner, shown while the pointer
-/// is on the card. Dragging the pill moves the card. It keeps its size
-/// whatever the card's, clear of the screen's rounded corner.
-fn render_pill<T: Clone + 'static>(
-    thread: &T,
-    source: &Source,
-    in_window: bool,
-    press: impl Fn(Point<Pixels>) -> Press<T> + 'static,
-    radius: f32,
-    asks: &Sends<Ask<T>>,
-    cx: &App,
-) -> AnyElement {
-    let t = t(cx);
-    let theme = cx.theme();
-    let inset = px(PILL_INSET.max((radius * 0.3).round()));
-    let pressed = asks.clone();
-    let on_click = |act| {
-        let (asks, thread, source) = (asks.clone(), thread.clone(), source.clone());
-        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-            let (thread, source) = (thread.clone(), source.clone());
-            let of_card = Ask::OfCard {
-                thread,
-                source,
-                act,
-            };
-            asks.send(of_card, cx);
-        }
-    };
-    let mark = div()
-        .absolute()
-        .top(inset + px(4.))
-        .right(inset + px(4.))
-        .size_2()
-        .rounded_full()
-        .bg(theme.foreground.opacity(0.25))
-        .group_hover(GROUP, |this| this.invisible());
-    let pill = h_flex()
-        .id("mini-player-pill")
-        .debug_selector(|| "mini-player-pill".into())
-        .absolute()
-        .top(inset)
-        .right(inset)
-        .h_8()
-        .p_0p5()
-        .gap_0p5()
-        .items_center()
-        .rounded(px(look::RADIUS_LG))
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.popover)
-        .shadow_md()
-        .cursor_grab()
-        .invisible()
-        .group_hover(GROUP, |this| this.visible())
-        .on_mouse_down(MouseButton::Left, move |event, _, cx| {
-            // Not a touch on the screen under the pill.
-            cx.stop_propagation();
-            pressed.send(Ask::Drag(press(event.position)), cx);
-        })
-        .drag_until_release(PlayerDrag)
-        .child(
-            div()
-                .px_1()
-                .text_color(theme.muted_foreground)
-                .child(Icon::new(Lucide::GripHorizontal).size_3p5()),
-        )
-        .child(
-            // A press on a button is not the start of a drag.
-            h_flex()
-                .gap_0p5()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    look::icon_button("mini-player-panel", Lucide::PanelRight, t.back_to_panel)
-                        .on_click(on_click(CardAct::ToPanel)),
-                )
-                .child({
-                    let label = if in_window {
-                        t.close_window
-                    } else {
-                        t.open_in_window
-                    };
-                    look::icon_button("mini-player-window", Lucide::AppWindow, label)
-                        .selected(in_window)
-                        .on_click(on_click(CardAct::ToggleWindow))
-                })
-                .child(
-                    look::icon_button("mini-player-close", Lucide::X, t.close_floating)
-                        .on_click(on_click(CardAct::Close)),
-                ),
-        );
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .child(mark)
-        .child(pill)
-        .into_any_element()
 }
 
 /// A handle along `edge` of the player that resizes it from there.

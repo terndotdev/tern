@@ -22,7 +22,7 @@
 
 use serde::Deserialize;
 use serde_json::json;
-use tern_protocol::device::DevicePlatform;
+use tern_protocol::device::{DeviceOrientation, DevicePlatform};
 
 /// One frame of the hub's AVCC stream: a length, a tag byte, and a payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -680,6 +680,30 @@ pub fn turn_message(screen: Option<&ScreenConfig>) -> Vec<u8> {
     orientation_message(current.turned())
 }
 
+/// The way an emulator is asked to face as Rotate turns it a quarter, from
+/// `facing`, as its host says it faces. Like a simulator it turns from there and
+/// not from what its screen shows, which an app can keep to one way, and it turns
+/// clockwise, which brings it to what Android calls landscape right.
+///
+/// A server from before hosts said that leaves only the `picture`, its width and
+/// height, to go by. It tells upright from sideways alone, so Rotate goes between
+/// the two.
+pub fn turned_from(
+    facing: Option<DeviceOrientation>,
+    picture: Option<(f32, f32)>,
+) -> DeviceOrientation {
+    match facing {
+        Some(DeviceOrientation::Portrait) => DeviceOrientation::LandscapeRight,
+        Some(DeviceOrientation::LandscapeRight) => DeviceOrientation::PortraitUpsideDown,
+        Some(DeviceOrientation::PortraitUpsideDown) => DeviceOrientation::LandscapeLeft,
+        Some(DeviceOrientation::LandscapeLeft) => DeviceOrientation::Portrait,
+        None if picture.is_some_and(|(width, height)| width > height) => {
+            DeviceOrientation::Portrait
+        }
+        None => DeviceOrientation::LandscapeRight,
+    }
+}
+
 /// The helper message that moves the hinge of a device that folds to
 /// `angle` degrees.
 pub fn hinge_message(angle: f32) -> Vec<u8> {
@@ -1254,6 +1278,31 @@ mod tests {
         }
         assert_eq!(seen.last(), Some(&Orientation::Portrait));
         assert_eq!(orientation_message(Orientation::LandscapeLeft)[0], 0x07);
+    }
+
+    #[test]
+    fn an_emulator_turns_a_quarter_from_each_way_it_faces() {
+        use DeviceOrientation::*;
+        // Only its host tells: an app that stays upright shows nothing of it.
+        let upright = Some((1080., 2400.));
+        let mut facing = Portrait;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            facing = turned_from(Some(facing), upright);
+            seen.push(facing);
+        }
+        assert_eq!(
+            seen,
+            [LandscapeRight, PortraitUpsideDown, LandscapeLeft, Portrait]
+        );
+    }
+
+    #[test]
+    fn an_emulator_whose_host_does_not_say_how_it_faces_turns_by_its_picture() {
+        use DeviceOrientation::*;
+        assert_eq!(turned_from(None, Some((1080., 2400.))), LandscapeRight);
+        assert_eq!(turned_from(None, Some((2400., 1080.))), Portrait);
+        assert_eq!(turned_from(None, None), LandscapeRight);
     }
 
     #[test]

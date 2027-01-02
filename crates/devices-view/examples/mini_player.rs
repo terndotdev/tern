@@ -1,8 +1,8 @@
 //! The floating player over a stand-in conversation, without a server:
 //! `cargo run -p tern-devices-view --example mini_player`. A fake thread
 //! floats the running iPhone of a fake server, whose screen stays dark with
-//! no stream. Drag the card by its pill, resize it from its edges, and open
-//! it in a window of its own. Nothing here reaches a server.
+//! no stream. Drag the card by the remote beside it, resize it from its edges,
+//! and open it in a window of its own. Nothing here reaches a server.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -61,6 +61,11 @@ impl Example {
                 self.screens.close_window();
                 self.screens.cards.close(&THREAD);
             }
+            // Nor is there a tab for the tools.
+            Ask::OfCard {
+                act: CardAct::ToggleTools,
+                ..
+            } => {}
             Ask::OfCard { source, .. } if self.screens.in_window(&source) => {
                 self.screens.close_window();
             }
@@ -145,6 +150,7 @@ impl Render for Example {
                 player: card.clone(),
                 screen: self.screen_of(&card.source)?,
                 in_window: self.screens.in_window(&card.source),
+                tools_open: false,
             })
         });
         let (asks, has_card) = (Self::asks(window, cx), shown.is_some());

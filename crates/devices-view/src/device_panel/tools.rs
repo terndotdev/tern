@@ -1,7 +1,8 @@
 //! The device's tools beside its screen, as upstream's `DeviceToolsPanel`:
 //! the app in front, the device's settings, its accessibility frames, its
 //! location, an app's permissions, a push notification and the event log.
-//! It sits beside the device in a wide tab and over it in a narrow one.
+//! It sits beside the device in a wide tab and over it in a narrow one. While
+//! the device floats they have a tab of their own, [`DeviceTools`].
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -171,7 +172,61 @@ fn text_of(input: &Entity<InputState>, cx: &App) -> String {
     input.read(cx).value().to_string()
 }
 
+/// The tools of a device that floats, in a tab of their own.
+pub struct DeviceTools {
+    panel: Entity<DevicePanel>,
+    /// Draws them again as the device's panel changes, which holds what they show.
+    _changes: Subscription,
+}
+
+impl DeviceTools {
+    pub fn new(panel: Entity<DevicePanel>, cx: &mut Context<Self>) -> Self {
+        let changes = cx.observe(&panel, |_, _, cx| cx.notify());
+        Self {
+            panel,
+            _changes: changes,
+        }
+    }
+
+    /// What draws the device they are of.
+    pub fn panel(&self) -> &Entity<DevicePanel> {
+        &self.panel
+    }
+}
+
+impl Render for DeviceTools {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tools = self.panel.update(cx, |panel, cx| {
+            if panel.tools.is_none() {
+                panel.tools = Some(ToolsState::new(panel, window, cx));
+            }
+            panel.render_tools(window, cx)
+        });
+        div()
+            .debug_selector(|| "device-tools-in-tab".into())
+            .size_full()
+            .children(tools)
+    }
+}
+
 impl DevicePanel {
+    /// Says whether the tools have a tab of their own. As that closes they do too, unless
+    /// the device `shows_in_tab` again, which has them beside it then.
+    pub fn set_tools_in_tab(&mut self, in_tab: bool, shows_in_tab: bool, cx: &mut Context<Self>) {
+        if self.tools_in_tab != in_tab {
+            self.tools_in_tab = in_tab;
+            if !in_tab && !shows_in_tab {
+                self.tools = None;
+            }
+            cx.notify();
+        }
+    }
+
+    /// Whether the tools are open, beside the device or in their own tab.
+    pub fn shows_tools(&self) -> bool {
+        self.tools.is_some()
+    }
+
     /// Opens the tools, or closes them when they show.
     pub(super) fn toggle_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tools = match self.tools.take() {
@@ -295,7 +350,8 @@ impl DevicePanel {
         ToolsInput {
             platform: self.platform,
             settings: self.detail.as_ref().map(|detail| &detail.settings),
-            pending: self.pending,
+            // A device that is away takes nothing, which its own tab says over its screen.
+            pending: self.pending || (self.tools_in_tab && self.waiting),
             foreground: self.foreground(),
         }
         .tools()
@@ -783,14 +839,17 @@ impl DevicePanel {
                 this.child(Spinner::new().small().color(theme.muted_foreground))
             })
             .child(div().flex_1())
-            .child(
-                Button::new("device-tools-close")
-                    .ghost()
-                    .small()
-                    .icon(Lucide::X)
-                    .tooltip(s.close)
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_tools(window, cx))),
-            );
+            // A tab of their own has its close button.
+            .when(!self.tools_in_tab, |this| {
+                this.child(
+                    Button::new("device-tools-close")
+                        .ghost()
+                        .small()
+                        .icon(Lucide::X)
+                        .tooltip(s.close)
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_tools(window, cx))),
+                )
+            });
 
         let mut body = div()
             .id("device-tools-body")
@@ -809,7 +868,13 @@ impl DevicePanel {
                 ),
             )
         });
-        if self.settings_error.is_none() && self.detail.is_none() {
+        let away = self.tools_in_tab && self.waiting;
+        let waits = if away {
+            Some(t.reconnecting)
+        } else {
+            (self.settings_error.is_none() && self.detail.is_none()).then_some(s.reading)
+        };
+        if let Some(waits) = waits {
             body = body.child(
                 h_flex()
                     .items_center()
@@ -819,7 +884,7 @@ impl DevicePanel {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(Spinner::new().small().color(theme.muted_foreground))
-                    .child(s.reading),
+                    .child(waits),
             );
         }
         if let Some(diagnostics) = self.host_diagnostics.clone() {

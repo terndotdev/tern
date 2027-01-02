@@ -28,10 +28,16 @@ fn draw(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
-/// The middle of the card's grip, which the card is moved by.
-fn grip(cx: &mut VisualTestContext) -> Point<Pixels> {
-    let pill = cx.debug_bounds("mini-player-pill").unwrap();
-    point(pill.left() + px(8.), pill.center().y)
+/// The middle of the button `id` of the card's remote, which shows once the pointer is on
+/// the card. It comes from the right, and the remote with it where that has room.
+pub fn button(id: &'static str, cx: &mut VisualTestContext) -> Point<Pixels> {
+    let card = cx.debug_bounds("mini-player").unwrap();
+    for x in [card.right() + px(20.), card.center().x] {
+        let at = point(x, card.center().y);
+        cx.simulate_mouse_move(at, None, Modifiers::default());
+        draw(cx);
+    }
+    cx.debug_bounds(id).unwrap().center()
 }
 
 /// Where its top left corner is.
@@ -39,9 +45,9 @@ pub fn corner(cx: &mut VisualTestContext) -> Point<Pixels> {
     cx.debug_bounds("mini-player").unwrap().origin
 }
 
-/// Presses the card's grip and moves it by `by`. Gives where the pointer is then.
+/// Presses the grip the card is moved by and moves it by `by`. Gives where the pointer is then.
 pub fn drag(by: Point<Pixels>, cx: &mut VisualTestContext) -> Point<Pixels> {
-    let from = grip(cx);
+    let from = button("remote-grip", cx);
     cx.simulate_mouse_move(from, None, Modifiers::default());
     draw(cx);
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
@@ -61,15 +67,6 @@ pub fn go_on(from: Point<Pixels>, cx: &mut VisualTestContext) {
     draw(cx);
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
     draw(cx);
-}
-
-/// The middle of the button `n` of the card, from the left.
-pub fn button(n: usize, cx: &mut VisualTestContext) -> Point<Pixels> {
-    let pill = cx.debug_bounds("mini-player-pill").unwrap();
-    // The close button is the last, each as wide as it is high.
-    let side = pill.size.height - px(6.);
-    let from_right = px(3.) + side * (2 - n) as f32 + side / 2. + px(2.) * (2 - n) as f32;
-    point(pill.right() - from_right, pill.center().y)
 }
 
 /// Clicks at `at` on what was drawn last, before what changed since is drawn.

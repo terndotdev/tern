@@ -20,6 +20,7 @@ pub mod place;
 #[cfg(target_os = "macos")]
 pub mod pop_out;
 pub mod prefs;
+mod remote;
 pub mod settings;
 pub mod text;
 pub mod xcode;
