@@ -1,16 +1,14 @@
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { sessionKey, socketUrl } from "../auth";
+import { Field } from "../controls/field";
 import { ReconnectingRpc, type RpcConnection, type RpcError } from "../rpc";
 import { fullShell, shellMethod } from "../shell";
 import { locale } from "../status";
 import { Desk, load } from "./desk";
 import { ThreadList } from "./list";
 import { type Words, words } from "./words";
-import "../theme.css";
-import "../controls/controls.css";
-import "../sidebar.css";
-import "./state.css";
+import "../styles.css";
 
 /** Follows the server and has the state decide what of it shows. */
 function follow(token: string, failed: (reason: string) => void) {
@@ -81,8 +79,8 @@ function App({ token, text }: { token: string; text: Words }) {
 	}, [token]);
 
 	return (
-		<main>
-			<input
+		<main className="mx-auto max-w-[420px] space-y-2 p-2">
+			<Field
 				type="search"
 				placeholder={text.search}
 				aria-label={text.search}

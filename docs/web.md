@@ -41,10 +41,8 @@ server’s asset route.
 
 The client uses the browser's language and color scheme.
 
-- **Colors** are the desktop's. `scripts/web-theme.py` writes
-  `web/src/theme.css` from `crates/ui/themes/tern.json`, with a variable for
-  each color, and [CI](ci.md#jobs) fails while the two differ. Nothing else names
-  a color. The themes' red, orange, green and blue are too faint for small words
+- **Colors** are the desktop's, by the desktop's names ([Styles](#styles)). Nothing
+  else names a color. The themes' red, orange, green and blue are too faint for small words
   in light, so a status has its color in its mark and its words in the color of
   text.
 - **Icons** are Lucide's, as on the desktop, from `lucide-react`. tern's own mark
@@ -60,6 +58,65 @@ The [protocol generator](ci.md#typescript-protocol-types) owns
 `web/src/protocol/generated.ts`. TypeScript checks it together with the client.
 Biome skips it so formatting cannot change the generator's output.
 Vite writes production files to `web/dist/`.
+
+## Styles
+
+[Tailwind CSS v4](https://tailwindcss.com/docs) makes the client's stylesheet from the
+classes in `web/src/`, while Vite builds. What comes out is one static file in
+`web/dist/assets/`, so the content security policy below stays as it is and no style is
+inline. It needs Safari 16.4, Chrome 111 or Firefox 128.
+
+- **`web/src/theme.css`** has the colors. `scripts/web-theme.py` writes it from
+  `crates/ui/themes/tern.json` as `@theme` tokens, and [CI](ci.md#jobs) fails while the two
+  differ. A color of the desktop is a class by its own name: `sidebar.accent.background` is
+  `bg-sidebar-accent`, `ring` is `border-ring`, and `muted.foreground` is
+  `text-muted-foreground`. Each holds its light and its dark color. Tailwind's own palette
+  is taken out, so `bg-red-500` gives nothing.
+- **`web/src/styles.css`** has the rest that all screens share: the sizes of
+  [the UI rules](ui.md#look), the variants, such as `phone:` and `touch:`, and the looks of
+  plain elements and of Markdown. One step of Tailwind's spacing is 4 px here, so `p-2` is
+  8 px as on the desktop, also where the user made text larger. What has to grow with the
+  text says so in `rem`. `hover:` applies only where a pointer can hover, since Safari goes
+  on hovering where a finger was.
+- **Everything else is classes beside the markup.** Add no stylesheet for a screen.
+
+`npm run lint` holds the class lists to one form. Biome puts them in Tailwind's own order
+(`useTailwindSortedClasses`, formerly `useSortedClasses`), and refuses a class
+that is there twice, two that set the same, longer forms of a shorter class, and a name put
+together from pieces, which Tailwind would not find. `npx biome check --write --unsafe`
+sorts them. It looks in `className` and in `cx()`, so **write a class list nowhere else**: one in
+a constant or an argument goes through `cx()` of `web/src/controls/classes.ts`.
+
+**Do not repeat a list of classes.** What a second place needs is a control in
+`web/src/controls/`: a button, a field, a row to pick, what lies over the page, tabs, a
+toast. A screen puts controls together and adds classes for where things are. A control's
+looks are its props, such as `look="primary"`, and a `className` it takes only places it,
+since of two classes that set the same the order in the stylesheet decides and not the order
+in the list. A new control goes into `web/e2e/gallery/` too, where the tests find it.
+
+**Keep `web/src/` small and flat for now.** What a screen knows is moving into `tern-state`
+([#1584](https://github.com/terndotdev/tern/issues/1584),
+[#1585](https://github.com/terndotdev/tern/issues/1585)), and the screens move onto it with
+[#1901](https://github.com/terndotdev/tern/issues/1901). Folders by feature come after that,
+once it shows what is left on this side.
+
+### A screen from the desktop
+
+The desktop is the measure for a screen that the web client takes over. Before the pull request
+is ready:
+
+1. Read the GPUI code of the screen, its `-view` crate and what of it `crates/ui` draws, for its
+   sizes, colors and states. Do not work from a picture alone.
+2. Take a screenshot of the screen in the real desktop app, in light and in dark, with made-up
+   data as [Git](git.md#screenshots) says.
+3. Take the same screen of the web client with the same data, at the same window size and
+   scale, in light and in dark.
+4. Put the two side by side and go through them: spacing, type, colors, icons, and what shows
+   while something is selected, empty, loading or failed. Fix what differs, or say in the
+   pull request why a browser or a narrow window needs it. Both pictures go into the pull
+   request in one table.
+
+A change that only moves styles around is compared with the client before it in the same way.
 
 ## Addresses
 
@@ -130,7 +187,7 @@ absent, the listener's root shows a plain message.
 The build also writes `web/dist/THIRD-PARTY-LICENSES.txt`: the name, version,
 license and full license and notice texts of every npm package in the client's
 files (`licenses` in `web/vite.config.ts`). It reads them from the modules the
-build bundled, so a new dependency is listed by itself, and one without a license
+build bundled and the `@import`s of its stylesheets, so a new dependency is listed by itself, and one without a license
 text fails the build. Packaging copies the file to `licenses/WEB-CLIENT` in
 `tern.app/Contents/Resources/`, to `/usr/share/licenses/tern-desktop/WEB-CLIENT`
 on Linux and to `licenses\WEB-CLIENT.txt` beside the programs on Windows. The

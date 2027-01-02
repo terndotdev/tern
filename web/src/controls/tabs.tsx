@@ -1,5 +1,7 @@
 import { Tabs as BaseTabs } from "@base-ui/react/tabs";
 import type { ReactNode } from "react";
+import { cx } from "./classes";
+import { pickable } from "./rows";
 
 /** Tabs as pills over what the chosen one shows, as those of the desktop's right panel. */
 export function Tabs({
@@ -11,9 +13,16 @@ export function Tabs({
 }) {
 	return (
 		<BaseTabs.Root defaultValue={tabs[0]?.id}>
-			<BaseTabs.List className="tabs" aria-label={label}>
+			<BaseTabs.List className="flex gap-1" aria-label={label}>
 				{tabs.map(({ id, name }) => (
-					<BaseTabs.Tab key={id} value={id} className="pickable tab">
+					<BaseTabs.Tab
+						key={id}
+						value={id}
+						className={cx(
+							pickable,
+							"min-h-[max(1.5rem,var(--spacing-row)-0.25rem)] px-2 text-xs text-muted-foreground hover:text-foreground",
+						)}
+					>
 						{name}
 					</BaseTabs.Tab>
 				))}

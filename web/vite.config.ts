@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import tailwindcss from "@tailwindcss/vite";
 import { defineConfig, type Plugin } from "vite";
 
 function pwa(): Plugin {
@@ -57,10 +58,24 @@ function pwa(): Plugin {
 }
 
 /**
+ * The files of packages that go into a stylesheet by its `@import`s. The build knows of none
+ * of them, since Tailwind puts them in before it looks.
+ */
+function importedBy(stylesheet: string): string[] {
+	const imports = readFileSync(stylesheet, "utf8").matchAll(
+		/@import\s+(?:url\()?["']([^"']+)/g,
+	);
+	return [...imports].flatMap(([, path]) =>
+		path.startsWith(".")
+			? importedBy(resolve(dirname(stylesheet), path))
+			: `node_modules/${path}`,
+	);
+}
+
+/**
  * Writes the license and notice files of the npm packages that are in the
  * build. Vite's `build.license` leaves out notices, and lists a package without
- * a license text as if nothing were missing. Import a package's stylesheet from
- * a script: one that a stylesheet imports does not show here.
+ * a license text as if nothing were missing.
  */
 function licenses(): Plugin {
 	return {
@@ -69,9 +84,13 @@ function licenses(): Plugin {
 		generateBundle: {
 			order: "post",
 			handler(_options, bundle) {
-				const sources = Object.values(bundle).flatMap((output) =>
+				const modules = Object.values(bundle).flatMap((output) =>
 					output.type === "chunk" ? output.moduleIds : output.originalFileNames,
 				);
+				const sources = [
+					...modules,
+					...modules.filter((id) => id.endsWith(".css")).flatMap(importedBy),
+				];
 				// The innermost package of each path, which may be scoped.
 				const folders = new Set<string>();
 				for (const source of sources) {
@@ -121,7 +140,7 @@ function licenses(): Plugin {
 // ships. TERN_WEB_STATE=1, which scripts/bundle-web.sh takes, adds that page to the client
 // (docs/web.md, "In a package").
 export default defineConfig(({ mode }) => ({
-	plugins: mode === "state" ? [] : [pwa(), licenses()],
+	plugins: [tailwindcss(), ...(mode === "state" ? [] : [pwa(), licenses()])],
 	// The page that measures is served under a folder of its own.
 	...(mode === "state" && { base: "./" }),
 	build: {

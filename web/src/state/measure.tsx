@@ -9,7 +9,7 @@ import { Desk, load } from "./desk";
 import { beginning, type Change, changed, changes, fakeServer } from "./fake";
 import { ThreadList } from "./list";
 import { words } from "./words";
-import "./state.css";
+import "../styles.css";
 
 type Result = Record<string, string | number>;
 

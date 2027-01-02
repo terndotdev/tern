@@ -174,7 +174,7 @@ test("a finger or a wheel that moves nothing at the end leaves it following", as
 	await server.pairedBefore();
 	await page.goto("/");
 	await page.getByRole("button", { name: "Replay showcase" }).click();
-	const list = page.locator(".conversation-scroll");
+	const list = page.locator("[data-virtuoso-scroller]");
 	await expect(
 		page.getByText("The project has a single math module."),
 	).toBeVisible();
@@ -225,7 +225,7 @@ test("who scrolled up a little stays there as the answer goes on", async ({
 	server.finish();
 	const answer = page.getByRole("article").last();
 	await expect(answer).toContainText("and the tests pass.");
-	const list = page.locator(".conversation-scroll");
+	const list = page.locator("[data-virtuoso-scroller]");
 	await list.evaluate(async (list) => {
 		const rest = () => new Promise((done) => setTimeout(done, 700));
 		const touch = (type: string, clientY?: number) => {

@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { go, replace, up, usePlace } from "./address";
 import { Tooltips } from "./controls/button";
+import { cx } from "./controls/classes";
+import { Empty } from "./controls/empty";
 import { Confirm } from "./controls/overlays";
 import { Frame } from "./frame";
 import { HttpNotice } from "./http-notice";
@@ -62,8 +64,9 @@ export function App({
 	const open = rows && selected ? find(rows, selected) : undefined;
 	const live = status === "live";
 	const waits = live || session.pairing || status === "connecting";
-	const connection = (
+	const connection = (className?: string) => (
 		<Connection
+			className={className}
 			status={
 				live ? text.connected : session.pairing ? text.pairing : text[status]
 			}
@@ -81,7 +84,10 @@ export function App({
 				text={{ ...text, back: threadText.back }}
 				menu={[[{ label: text.signOut, act: () => askToSignOut(true) }]]}
 				sidebar={(close) => (
-					<Sidebar notice={<HttpNotice text={text} />} connection={connection}>
+					<Sidebar
+						notice={<HttpNotice text={text} />}
+						connection={connection()}
+					>
 						{rows && (
 							<ThreadList
 								rows={rows}
@@ -96,18 +102,27 @@ export function App({
 					</Sidebar>
 				)}
 				place={
-					<div className="breadcrumb">
+					<div className="flex min-w-0 flex-1 gap-2 px-3 font-medium phone:flex-col phone:gap-0 phone:pl-0">
 						{open?.project && (
 							<>
-								<span className="crumb-project">{open.project}</span>
-								<span className="crumb-slash">/</span>
+								<span className="truncate text-muted-foreground phone:text-xs phone:leading-[1rem] phone:font-normal">
+									{open.project}
+								</span>
+								<span className="text-muted-foreground phone:hidden">/</span>
 							</>
 						)}
-						<h1>{open?.thread.title}</h1>
+						<h1 className="truncate">{open?.thread.title}</h1>
 					</div>
 				}
-				state={open && <ThreadState thread={open.thread} text={text} />}
-				connection={!live && connection}
+				state={
+					open && (
+						<ThreadState className="mr-4" thread={open.thread} text={text} />
+					)
+				}
+				connection={
+					!live &&
+					connection(cx("shrink-0 border-b border-border px-6 py-1 phone:px-4"))
+				}
 			>
 				{open && session.token ? (
 					<ThreadView
@@ -120,13 +135,13 @@ export function App({
 						labels={text}
 					/>
 				) : (
-					<p className="empty-view">
+					<Empty>
 						{!rows
 							? text.loading
 							: selected
 								? text.notFound
 								: text.selectThread}
-					</p>
+					</Empty>
 				)}
 			</Frame>
 			<Confirm
