@@ -1556,6 +1556,45 @@ impl Render for SettingsPage {
     }
 }
 
+/// How the page stands, for the tests of the window.
+#[cfg(test)]
+pub(crate) struct Standing {
+    /// The section drawn last, by its name in the code.
+    pub(crate) shown: Option<String>,
+    /// Whether a theme is edited.
+    pub(crate) theme: bool,
+    /// Whether the page of an agent's accounts is open.
+    pub(crate) account: bool,
+    /// Whether a shortcut is recorded.
+    pub(crate) recording: bool,
+    /// Whether the section shows the defaults of a project.
+    pub(crate) project: bool,
+    pub(crate) query: String,
+    /// How far up the section is scrolled, which is not over 0.
+    pub(crate) top: Pixels,
+}
+
+#[cfg(test)]
+impl SettingsPage {
+    /// `page` is the page itself, which edits no theme: its section does.
+    pub(crate) fn standing(&self, page: EntityId, cx: &App) -> Standing {
+        Standing {
+            shown: self.shown.map(|section| format!("{section:?}")),
+            theme: prefs::themes::preview_in_use(page, cx),
+            account: self.providers.read(cx).account_page_open(),
+            recording: self.is_recording(cx),
+            project: self.shown == Some(Section::NewThreads)
+                && self.new_threads.read(cx).project_open(),
+            query: self.search.read(cx).value().to_string(),
+            top: self.scroll.offset().y,
+        }
+    }
+
+    pub(crate) fn scroll_down(&self, by: Pixels) {
+        self.scroll.set_offset(point(px(0.), -by));
+    }
+}
+
 /// The widest the settings column gets, as Orca's `max-w-[784px]`.
 const CONTENT_WIDTH: f32 = 784.;
 

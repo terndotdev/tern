@@ -369,6 +369,7 @@ impl ShortcutsView {
         };
         let pill = h_flex()
             .id(("shortcut-keys", index))
+            .debug_selector(|| format!("shortcut-keys-{index}"))
             .h(px(24.))
             .min_w(px(56.))
             .px_2()
