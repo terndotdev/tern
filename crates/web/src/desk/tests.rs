@@ -1,3 +1,4 @@
+use jiff::tz::Offset;
 use serde_json::{Value, json};
 use tern_core::testing::thread;
 use tern_protocol::shell::{SettledOverride, ShellThreadStatus, ThreadLocation, ThreadShell};
@@ -34,7 +35,7 @@ impl Page {
             korean,
             folded: Vec::new(),
         };
-        let desk = Desk::new(opening, Clock { now, time: TIME });
+        let desk = Desk::new(opening, |_| Offset::UTC, Clock { now, time: TIME });
         let mut page = Self {
             desk,
             rows: Vec::new(),
@@ -432,9 +433,6 @@ fn a_group_has_another_badge_once_the_server_says_which_is_its_no_project() {
 fn what_the_page_does_not_carry_out_is_named() {
     let mut page = Page::with(vec![row("a", 1)]);
     let turn = page.ask(Ask::Open { thread: "a".into() });
-    assert!(
-        turn.left.contains(&"followConversation".to_owned()),
-        "{:?}",
-        turn.left
-    );
+    let left = &turn.left;
+    assert!(left.contains(&"tellBrowsers".to_owned()), "{left:?}");
 }

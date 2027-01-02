@@ -97,6 +97,22 @@ pub enum Ask {
         start: usize,
         end: usize,
     },
+    /// The user opens a finished turn to show its work, or folds it.
+    FoldTurn {
+        turn: String,
+    },
+    /// The same of steps that stand under one line, by the first of them.
+    FoldSteps {
+        group: String,
+    },
+    /// The same of what one step has to show.
+    FoldStep {
+        step: String,
+    },
+    /// The reader comes near the first row, or asks for the rows before it again.
+    Older,
+    /// The user has the server send the thread on screen again, whose stream ended.
+    Reread,
     /// The time of `Turn::wake` has come.
     Woke,
 }
@@ -117,7 +133,15 @@ pub struct Turn {
     pub pair: Option<String>,
     /// The cards in sight that are not as the page has them.
     pub cards: Vec<Card>,
+    /// What the conversation is, and its rows.
+    pub talk: Option<Talk>,
+    pub said: Option<TalkSplice>,
     pub calls: Vec<Call>,
+    /// The pages of earlier rows to fetch, which are answered as the calls are.
+    pub pages: Vec<Page>,
+    /// What to follow of the server from now on, and the numbers of what to follow no more.
+    pub streams: Vec<Call>,
+    pub ended: Vec<u32>,
     /// When to look again, in milliseconds by the clock the page gives.
     pub wake: f64,
     /// What else the state asked for that this page does not carry out yet, by name. So
@@ -167,7 +191,8 @@ pub struct Opened {
 }
 
 /// What to ask the server. What it says to that, or that it does not, goes to
-/// `Desk::answer` with the number.
+/// `Desk::answer` with the number. Of one to follow, each item goes to `Desk::streamed`, and its
+/// end to `Desk::ended`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Call {
@@ -325,4 +350,233 @@ pub enum Status {
     Limited,
     Failed,
     Done,
+}
+
+/// The rows of a conversation that are before those it has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Page {
+    pub number: u32,
+    pub thread: String,
+    pub cursor: String,
+}
+
+/// The conversation on screen, but for its rows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Talk {
+    pub thread: Option<String>,
+    /// What shows in the place of the rows while there are none.
+    pub blank: Option<Blank>,
+    /// What says that the server ended the stream of the thread, so that it is as it was then.
+    pub closed: Option<String>,
+    pub older: Older,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Blank {
+    Loading,
+    /// With the words for it.
+    NotLoaded {
+        words: String,
+    },
+    NoMessages {
+        words: String,
+    },
+}
+
+/// What the server has before the first row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Older {
+    Nothing,
+    Rows,
+    /// They are on their way, with the words for it.
+    Loading {
+        words: String,
+    },
+    /// They did not come, and come once the user asks again.
+    Failed,
+}
+
+/// The rows of a conversation from `start` on give way to others.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TalkSplice {
+    pub start: usize,
+    pub removed: usize,
+    pub rows: Vec<TalkRow>,
+}
+
+/// A row of a conversation.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TalkRow {
+    Message {
+        id: String,
+        /// Whether the user wrote it, or someone in their place, and not the agent.
+        asks: bool,
+        /// In Markdown.
+        text: String,
+        streaming: bool,
+        images: Vec<Picture>,
+        /// What says which other files came with it.
+        files: Option<String>,
+        /// How an answer ended that did not complete.
+        unfinished: Option<String>,
+        /// When it was written, where it shows that.
+        time: Option<String>,
+    },
+    Plan {
+        id: String,
+        markdown: String,
+    },
+    /// A page that the agent shows, which is in this attachment.
+    Page {
+        id: String,
+        attachment: String,
+        title: String,
+    },
+    /// The line that the work of a finished turn is folded under.
+    Turn {
+        turn: String,
+        words: String,
+        open: bool,
+    },
+    /// What the turn under way says of itself.
+    Working {
+        words: String,
+    },
+    /// Steps that the agent took, under one line where there are several.
+    Steps {
+        id: String,
+        line: Option<StepLine>,
+        /// Those that show, which are none while they are folded.
+        steps: Vec<Step>,
+    },
+    /// What the agent asks to be allowed.
+    Approval {
+        request: String,
+        icon: Icon,
+        /// What kind of thing it asks.
+        label: String,
+        /// What it wants to do, or the label again.
+        prompt: String,
+        /// The name beside that where a tool of tern's own asks.
+        server: Option<String>,
+        reason: Option<String>,
+        /// The choices in the order they show, the first ones in sight and the others in a menu.
+        choices: Vec<Choice>,
+        more: Vec<Choice>,
+        /// What it says that it waits for, or why nobody can answer.
+        words: String,
+        /// Whether it can be answered now.
+        open: bool,
+    },
+    /// The messages that wait for the run under way.
+    Queue {
+        messages: Vec<Queued>,
+    },
+}
+
+/// An image that a message carries, by its id at the server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Picture {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Queued {
+    pub id: String,
+    pub text: String,
+}
+
+/// An answer to what the agent asks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Choice {
+    pub decision: String,
+    pub label: String,
+    pub warning: Option<String>,
+}
+
+/// The line that several steps stand under.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepLine {
+    pub words: String,
+    pub icon: Icon,
+    pub open: bool,
+    /// How many of them failed.
+    pub failed: usize,
+    /// Whether the step that it names is still running.
+    pub running: bool,
+}
+
+/// One step that the agent took.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Step {
+    pub id: String,
+    pub words: String,
+    /// The MCP server whose tool it called.
+    pub server: Option<String>,
+    pub icon: Icon,
+    pub tone: Tone,
+    pub running: bool,
+    pub failed: bool,
+    /// Whether it has more to show.
+    pub opens: bool,
+    /// What it shows, while it is open.
+    pub open: Option<Vec<Detail>>,
+}
+
+/// A part of what a step has to show.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Detail {
+    /// Words about it, such as that it is on its way.
+    Note {
+        words: String,
+    },
+    /// Prose, in Markdown.
+    Prose {
+        text: String,
+    },
+    /// Something as it was typed or printed.
+    Code {
+        text: String,
+    },
+    Diff {
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Tone {
+    Plain,
+    Warning,
+    Error,
+}
+
+/// What a step or an approval is about, for its icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Icon {
+    Thinking,
+    Command,
+    Read,
+    Edit,
+    Search,
+    Web,
+    Mcp,
+    Agent,
+    Thread,
+    Tool,
+    Notice,
 }

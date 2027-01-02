@@ -19,20 +19,28 @@ use tern_l10n::Locale;
 use tern_notifications::badge::Badge;
 use tern_notifications::mutes::Mutes;
 use tern_protocol::command::{DISPATCH_COMMAND, DispatchResult};
-use tern_protocol::ids::ThreadId;
+use tern_protocol::ids::{ThreadId, TurnItemId};
+use tern_protocol::performance::{self, Mode};
 use tern_protocol::search::{SEARCH_THREADS, SearchThreadsInput, SearchThreadsResult};
 use tern_protocol::server::ConfigStreamEvent;
 use tern_protocol::shell::ShellStreamItem;
+use tern_protocol::thread::{
+    GET_TURN_ITEM, GetTurnItemInput, GetTurnItemResult, SUBSCRIBE_COMMAND_OUTPUT, SUBSCRIBE_THREAD,
+    SubscribeCommandOutputInput, SubscribeThreadInput,
+};
+use tern_protocol::usage_limits::{REFRESH_PROVIDERS, RefreshProvidersInput};
+use tern_protocol::vcs::{StatusInput, VCS_REFRESH_STATUS};
 use tern_providers::model_options::RememberedOptions;
 use tern_sidebar::awaited::Origin;
 use tern_sidebar::menus::Change;
 use tern_sidebar::rows::List;
 use tern_state::{
-    Click, Input, Launch, Out, PanelPrefs, Request, ServerId, ServerStatus, SidebarChange,
-    SidebarPrefs, State, route,
+    Click, GitRequest, Input, Launch, LimitsRequest, Out, Pane, PanelPrefs, Request, Said,
+    ServerId, ServerStatus, SidebarChange, SidebarPrefs, State, Watch, WatchId, route,
 };
 
-use crate::wire::{Ask, Call, Card, Form, Link, Opening, Place, Row, Shelf, Turn, Words};
+use crate::talk::{Lacks, OffsetAt, Talk};
+use crate::wire::{Ask, Call, Card, Form, Link, Opening, Page, Place, Row, Shelf, Turn, Words};
 use crate::{left, list};
 
 /// What time it is, which every input comes with.
@@ -66,12 +74,33 @@ pub struct Desk {
     /// What the server was asked and did not answer yet, by the number of the call.
     asked: HashMap<u32, Asked>,
     calls: u32,
+    /// The conversation of the thread on screen.
+    talk: Talk,
+    /// What the page follows of the server, by the number of the call, while it is connected.
+    streams: HashMap<u32, Stream>,
+    connected: bool,
+}
+
+/// What a stream is of.
+#[derive(Debug, Clone, PartialEq)]
+enum Stream {
+    Conversation(ThreadId),
+    Output(ThreadId, TurnItemId),
+    Pressure(WatchId),
 }
 
 /// What is told if the server does not do it, or what it was asked for.
 enum Asked {
     Command(Box<Refused>),
     Messages(String),
+    Page(ThreadId, String),
+    Item(ThreadId),
+    Limits,
+    Status {
+        request: u64,
+        folder: String,
+        branch_alone: bool,
+    },
 }
 
 /// What the page puts itself, in the language it shows.
@@ -89,7 +118,7 @@ fn locale(korean: bool) -> Locale {
 
 impl Desk {
     /// One that follows no server until the browser has a session.
-    pub fn new(opening: Opening, clock: Clock) -> Self {
+    pub fn new(opening: Opening, offset: OffsetAt, clock: Clock) -> Self {
         let began = Instant::now();
         let launch = Launch {
             locale: locale(opening.korean),
@@ -133,6 +162,9 @@ impl Desk {
             cards: HashMap::new(),
             asked: HashMap::new(),
             calls: 0,
+            talk: Talk::nothing(locale(opening.korean), offset),
+            streams: HashMap::new(),
+            connected: false,
         }
     }
 
@@ -189,6 +221,49 @@ impl Desk {
                 self.sight = start..end;
                 return self.turn(Turn::empty(), clock);
             }
+            Ask::FoldTurn { turn } => {
+                self.talk.fold_turn(&turn);
+                return self.take([], clock);
+            }
+            Ask::FoldSteps { group } => {
+                self.talk.fold_steps(&group);
+                return self.take([], clock);
+            }
+            Ask::FoldStep { step } => {
+                let mut turn = Turn::empty();
+                match self.talk.fold_step(&step) {
+                    Some(Lacks::Item(thread_id, item_id)) => {
+                        let input = GetTurnItemInput {
+                            thread_id: thread_id.clone(),
+                            item_id,
+                        };
+                        self.call(Asked::Item(thread_id), GET_TURN_ITEM, input, &mut turn);
+                    }
+                    Some(Lacks::Output(thread, item)) => {
+                        self.stream(Stream::Output(thread, item), &mut turn);
+                    }
+                    None => {}
+                }
+                return self.turn(turn, clock);
+            }
+            Ask::Older => {
+                let mut turn = Turn::empty();
+                if let Some((thread, cursor)) = self.talk.older() {
+                    let number = self.ask(Asked::Page(thread.clone(), cursor.clone()));
+                    turn.pages.push(Page {
+                        number,
+                        thread: thread.0,
+                        cursor,
+                    });
+                }
+                return self.turn(turn, clock);
+            }
+            Ask::Reread => {
+                let mut turn = Turn::empty();
+                self.talk.start_over();
+                self.follow_conversation(&mut turn);
+                return self.turn(turn, clock);
+            }
             Ask::Woke => Input::Woke(time),
         };
         self.take([input], clock)
@@ -228,9 +303,75 @@ impl Desk {
                 // The list stays with what its titles have, as on the desktop.
                 None => return self.turn(Turn::empty(), clock),
             },
+            Some(Asked::Page(thread, cursor)) => {
+                self.talk.page_came(&thread, &cursor, read(said));
+                return self.take([], clock);
+            }
+            Some(Asked::Item(thread)) => {
+                // One that is gone, or did not come, leaves the step as the stream has it.
+                if let Some(GetTurnItemResult { item: Some(item) }) = read(said) {
+                    self.talk.item_came(&thread, item);
+                }
+                return self.take([], clock);
+            }
+            Some(Asked::Limits) => Event::LimitsRefreshed(match said {
+                Some(_) => Ok(()),
+                // The page knows no reason to give.
+                None => Err(String::new()),
+            }),
+            Some(Asked::Status {
+                request,
+                folder: cwd,
+                branch_alone: local_only,
+            }) => Event::GitStatus {
+                request,
+                cwd,
+                local_only,
+                result: read(said).ok_or_else(String::new),
+            },
             None => return self.turn(Turn::empty(), clock),
         };
         self.said(event, clock)
+    }
+
+    /// Takes in an item of the stream with this number, which is one of [`Turn::streams`].
+    pub fn streamed(&mut self, number: u32, item: &str, clock: Clock) -> serde_json::Result<Turn> {
+        let input = match self.streams.get(&number) {
+            Some(Stream::Conversation(thread)) => {
+                self.talk.take(&thread.clone(), serde_json::from_str(item)?);
+                None
+            }
+            Some(Stream::Output(thread, command)) => {
+                let (thread, command) = (thread.clone(), command.clone());
+                let frame = serde_json::from_str(item)?;
+                self.talk.output_came(&thread, command, &frame);
+                None
+            }
+            Some(Stream::Pressure(id)) => Some(Input::Watched {
+                id: *id,
+                said: Said::Pressure(Some(serde_json::from_str(item)?)),
+            }),
+            None => None,
+        };
+        Ok(self.take(input, clock))
+    }
+
+    /// Takes in that the server ended the stream with this number, while the connection is still
+    /// up.
+    pub fn ended(&mut self, number: u32, clock: Clock) -> Turn {
+        let input = match self.streams.remove(&number) {
+            Some(Stream::Conversation(thread)) => {
+                self.talk.close(&thread);
+                None
+            }
+            Some(Stream::Pressure(id)) => Some(Input::Watched {
+                id,
+                said: Said::Pressure(None),
+            }),
+            // A command's output ends with it.
+            Some(Stream::Output(..)) | None => None,
+        };
+        self.take(input, clock)
     }
 
     /// Takes in what the server says, as the desktop's window does.
@@ -241,7 +382,57 @@ impl Desk {
     }
 
     fn linked(&mut self, status: ConnectionStatus, clock: Clock) -> Turn {
-        self.said(Event::Status(status), clock)
+        // Each connection is asked anew for what the page follows.
+        self.streams.clear();
+        self.connected = status == ConnectionStatus::Connected;
+        let mut turn = Turn::empty();
+        self.follow_conversation(&mut turn);
+        let (input, _) = route(self.server, Event::Status(status), true, clock.time);
+        self.take_into(turn, input, clock)
+    }
+
+    /// Follows the thread on screen in place of the one before, or none.
+    fn follow_conversation(&mut self, turn: &mut Turn) {
+        let gone = |stream: &Stream| matches!(stream, Stream::Conversation(_) | Stream::Output(..));
+        let gone = self.streams.extract_if(|_, stream| gone(stream));
+        turn.ended.extend(gone.map(|(number, _)| number));
+        if let Some(thread) = self.talk.thread().cloned() {
+            self.stream(Stream::Conversation(thread), turn);
+        }
+    }
+
+    /// Has the page follow this, once it is connected.
+    fn stream(&mut self, stream: Stream, turn: &mut Turn) {
+        if !self.connected {
+            return;
+        }
+        let (method, input) = match &stream {
+            Stream::Conversation(thread) => (
+                SUBSCRIBE_THREAD,
+                value(SubscribeThreadInput {
+                    thread_id: thread.clone(),
+                    after_sequence: None,
+                    request_completion_marker: Some(true),
+                    accept_bounded_snapshot: Some(true),
+                    accept_questions: Some(true),
+                }),
+            ),
+            Stream::Output(thread, item) => (
+                SUBSCRIBE_COMMAND_OUTPUT,
+                value(SubscribeCommandOutputInput {
+                    thread_id: thread.clone(),
+                    item_id: item.clone(),
+                }),
+            ),
+            Stream::Pressure(_) => (performance::SUBSCRIBE, value(Mode::Pressure)),
+        };
+        self.calls += 1;
+        self.streams.insert(self.calls, stream);
+        turn.streams.push(Call {
+            number: self.calls,
+            method: method.to_owned(),
+            input,
+        });
     }
 
     fn pair(&mut self, typed: &str, clock: Clock) -> Turn {
@@ -287,17 +478,50 @@ impl Desk {
 
     /// Takes these in as one update of the page.
     fn take(&mut self, inputs: impl IntoIterator<Item = Input>, clock: Clock) -> Turn {
+        self.take_into(Turn::empty(), inputs, clock)
+    }
+
+    fn take_into(
+        &mut self,
+        mut turn: Turn,
+        inputs: impl IntoIterator<Item = Input>,
+        clock: Clock,
+    ) -> Turn {
         let now = self.began + clock.now;
-        let mut turn = Turn::empty();
         for input in inputs {
             let out = self.state.apply(input, now);
             self.carry_out(out, &mut turn);
         }
+        self.go_on_with_talk(now, &mut turn);
         if self.state.lags() {
             let out = self.state.apply(Input::UpdateEnded(clock.time), now);
             self.carry_out(out, &mut turn);
         }
         self.turn(turn, clock)
+    }
+
+    /// Has the conversation go where the state is, and tells the state what it says of itself.
+    fn go_on_with_talk(&mut self, now: Instant, turn: &mut Turn) {
+        if self.talk.follow(self.state.talk(Pane::Main)) {
+            self.follow_conversation(turn);
+        }
+        self.show_talk();
+        let told = self.talk.tell();
+        if told.is_empty() {
+            return;
+        }
+        for change in told {
+            let out = self.state.apply(Input::Talk(change), now);
+            self.carry_out(out, turn);
+        }
+        self.show_talk();
+    }
+
+    /// Gives the conversation what the state has of it.
+    fn show_talk(&mut self) {
+        // The page shows none beside it.
+        let [shown, _] = self.state.shown().talks;
+        self.talk.show(shown, self.state.composer_folder());
     }
 
     /// Notes what the page is to ask the server, and what it cannot do yet.
@@ -333,20 +557,56 @@ impl Desk {
                 };
                 self.call(Asked::Messages(query), SEARCH_THREADS, input, turn);
             }
+            Request::Watch {
+                id,
+                watch: Watch::Pressure,
+                ..
+            } => self.stream(Stream::Pressure(id), turn),
+            Request::Limits {
+                request: LimitsRequest::Refresh,
+                ..
+            } => {
+                let input = RefreshProvidersInput::limits();
+                self.call(Asked::Limits, REFRESH_PROVIDERS, input, turn);
+            }
+            Request::Git {
+                request:
+                    GitRequest::ReadStatus {
+                        request,
+                        folder,
+                        branch_alone,
+                    },
+                ..
+            } => {
+                let input = StatusInput {
+                    cwd: folder.clone(),
+                    local_only: branch_alone,
+                };
+                let asked = Asked::Status {
+                    request,
+                    folder,
+                    branch_alone,
+                };
+                self.call(asked, VCS_REFRESH_STATUS, input, turn);
+            }
             request => turn.leave(left::request(&request)),
         }
     }
 
     fn call(&mut self, asked: Asked, method: &str, input: impl Serialize, turn: &mut Turn) {
+        let number = self.ask(asked);
+        turn.calls.push(Call {
+            number,
+            method: method.to_owned(),
+            input: value(input),
+        });
+    }
+
+    /// Gives the number that the answer comes with.
+    fn ask(&mut self, asked: Asked) -> u32 {
         self.calls += 1;
         self.asked.insert(self.calls, asked);
-        turn.calls.push(Call {
-            number: self.calls,
-            method: method.to_owned(),
-            // What is sent is made of texts and numbers, which always have a form. If one had
-            // none, the server would refuse it.
-            input: serde_json::to_value(input).unwrap_or(Value::Null),
-        });
+        self.calls
     }
 
     /// Adds what the page shows otherwise now.
@@ -386,6 +646,7 @@ impl Desk {
             cards.insert(card.thread.clone(), card);
         }
         self.cards = cards;
+        (turn.talk, turn.said) = self.talk.turn(clock.time);
         let wake = self.state.wakes().earliest();
         turn.wake = wake.duration_since(self.began).as_secs_f64() * 1000.;
         turn
@@ -404,6 +665,12 @@ impl Desk {
             ServerStatus::Unencrypted => return None,
         })
     }
+}
+
+/// What is sent is made of texts and numbers, which always have a form. If one had none, the
+/// server would refuse it.
+fn value(input: impl Serialize) -> Value {
+    serde_json::to_value(input).unwrap_or(Value::Null)
 }
 
 /// Keeps `now` as what the page has, and gives it if it is another.
@@ -425,7 +692,12 @@ impl Turn {
             none_match: None,
             pair: None,
             cards: Vec::new(),
+            talk: None,
+            said: None,
             calls: Vec::new(),
+            pages: Vec::new(),
+            streams: Vec::new(),
+            ended: Vec::new(),
             wake: 0.,
             left: Vec::new(),
         }
@@ -436,5 +708,7 @@ impl Turn {
     }
 }
 
+#[cfg(test)]
+mod talk_tests;
 #[cfg(test)]
 mod tests;
