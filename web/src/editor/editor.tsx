@@ -1,9 +1,9 @@
 import { useEffect, useRef } from "react";
 import { cx } from "../controls/classes";
+import { Late } from "../controls/late";
 import type { CodeEditor, Settings } from "./code-editor";
 import type { FileText } from "./file-text";
 import type { LanguageName } from "./languages";
-import { Late } from "./late";
 import type { EditorText } from "./text";
 
 type Props = {

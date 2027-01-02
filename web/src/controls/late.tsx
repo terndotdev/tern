@@ -1,8 +1,7 @@
 import { type ReactNode, useEffect, useState } from "react";
-import { Button } from "../controls/button";
-import { Empty } from "../controls/empty";
-import { Problem } from "../controls/problem";
-import type { EditorText } from "./text";
+import { Button } from "./button";
+import { Empty } from "./empty";
+import { Problem } from "./problem";
 
 /**
  * Shows what `children` makes of a module that the browser gets only now. `load` is an `import()`,
@@ -14,7 +13,7 @@ export function Late<Module>({
 	children,
 }: {
 	load: () => Promise<Module>;
-	text: EditorText;
+	text: { loading: string; failed: string; retry: string };
 	children: (module: Module) => ReactNode;
 }) {
 	const [found, setFound] = useState<{ module: Module } | "failed">();
