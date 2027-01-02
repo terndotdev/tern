@@ -78,6 +78,10 @@ impl State {
             let environment = config.environment.as_ref()?;
             Some(environment.environment_id.clone())
         });
+        let turn_into_project = (followed.supports_turn_into_project()
+            && followed.is_without_project(row)
+            && row.worktree_path.is_some())
+        .then(|| !row.status.is_live() && row.pending_runtime_request.is_none());
         Some(ThreadMenu {
             id: row.id.clone(),
             title: row.title.clone(),
@@ -89,6 +93,7 @@ impl State {
             },
             session: None,
             local: is_on_this_computer(server),
+            turn_into_project,
         })
     }
 

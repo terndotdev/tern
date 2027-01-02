@@ -29,6 +29,16 @@ pub(super) fn ask(backend: &Backend) -> impl Future<Output = Made> + use<> {
     }
 }
 
+/// What the server said as it refused, without the envelope it came in.
+pub(super) fn said(error: &RpcError) -> String {
+    match error {
+        RpcError::Failed(value) => value["message"]
+            .as_str()
+            .map_or_else(|| error.to_string(), str::to_owned),
+        _ => error.to_string(),
+    }
+}
+
 impl Workspace {
     /// Whether the active server starts threads without a project.
     pub(super) fn offers_no_project(&self) -> bool {

@@ -78,6 +78,7 @@ pub struct Strings {
     /// The same, under a new thread's project.
     pub or_start_without_project: &'static str,
     pub could_not_start_without_project: fn(&str) -> String,
+    pub could_not_turn_into_project: fn(&str) -> String,
     pub server_needs_projects: &'static str,
     pub no_threads_yet: &'static str,
     pub select_a_thread: &'static str,
@@ -187,6 +188,7 @@ pub static EN: Strings = Strings {
     could_not_start_without_project: |reason| {
         format!("Could not start without a project: {reason}")
     },
+    could_not_turn_into_project: |reason| format!("Could not turn into a project: {reason}"),
     server_needs_projects: "This server's tern is too old to start threads without a project. Update tern there and try again.",
     no_threads_yet: "This server has no threads yet. Press + beside a project to start one.",
     select_a_thread: "Select a thread.",
@@ -304,6 +306,7 @@ pub static KO: Strings = Strings {
     start_without_project: "프로젝트 없이 시작",
     or_start_without_project: "또는 프로젝트 없이 시작",
     could_not_start_without_project: |reason| format!("프로젝트 없이 시작하지 못했어요: {reason}"),
+    could_not_turn_into_project: |reason| format!("프로젝트로 만들지 못했어요: {reason}"),
     server_needs_projects: "이 서버의 tern은 오래되어 프로젝트 없이 시작할 수 없어요. 서버의 tern을 업데이트하고 다시 시도하세요.",
     no_threads_yet: "이 서버에는 아직 스레드가 없어요. 프로젝트 옆의 +를 눌러 시작하세요.",
     select_a_thread: "스레드를 선택하세요.",

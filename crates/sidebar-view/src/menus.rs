@@ -198,6 +198,7 @@ fn thread_label(action: &ThreadAction, t: &'static Text) -> &'static str {
         ThreadAction::MoveUp => t.move_up,
         ThreadAction::MoveDown => t.move_down,
         ThreadAction::Settle => t.settle,
+        ThreadAction::TurnIntoProject => t.turn_into_project,
         ThreadAction::MoveToProject(_) => t.move_to_project,
         ThreadAction::ToggleMute => t.mute_notifications,
         ThreadAction::Rename => t.rename,

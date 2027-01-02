@@ -338,6 +338,7 @@ impl Example {
                 },
                 session: None,
                 local: true,
+                turn_into_project: None,
             },
             muted: self.muted.contains(&thread.id),
         })
