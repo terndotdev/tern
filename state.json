@@ -13,27 +13,42 @@
  "rises": [],
  "systems": {
   "Linux": {
-   "checks": [],
+   "checks": [
+    {
+     "day": "2027-01-02",
+     "from": "c512b63012137a02f646a55bf2d720ab931503bf",
+     "from_position": 1335,
+     "names": [
+      "tern-conversation/conversation thread-stream/apply/allocated-bytes",
+      "tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes",
+      "tern-protocol/decode thread-stream/values/allocated-bytes",
+      "tern-server/reads long-thread/bounded/steps",
+      "tern-server/startup ready/steps"
+     ],
+     "to": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+     "to_position": 1394
+    }
+   ],
    "parts": {
     "compare": {
-     "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
-     "day": "2027-01-01",
+     "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+     "day": "2027-01-02",
      "outcome": "measured",
-     "position": 1335,
+     "position": 1394,
      "reference": "493682e16c5968e63e4e02f65a56b986217c3706",
      "runs": [
-      "53129770476"
+      "53284389793"
      ],
      "why": null
     },
     "desktop": {
-     "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
-     "day": "2027-01-01",
+     "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+     "day": "2027-01-02",
      "outcome": "measured",
-     "position": 1335,
+     "position": 1394,
      "reference": "493682e16c5968e63e4e02f65a56b986217c3706",
      "runs": [
-      "53129770476"
+      "53284389793"
      ],
      "why": null
     }
@@ -54,9 +69,9 @@
     },
     "tern-command-output/output command-step/256-byte-frames/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 2686253.0
      },
@@ -73,9 +88,9 @@
     },
     "tern-command-output/output command-step/256-byte-frames/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 41958.0
      },
@@ -91,7 +106,12 @@
      "work": "9b09305f"
     },
     "tern-command-output/output command-step/4096-byte-frames": {
-     "higher": null,
+     "higher": {
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "days": 1,
+      "reference": "493682e16c5968e63e4e02f65a56b986217c3706"
+     },
      "part": "compare",
      "runner": "ubuntu24 x86_64",
      "since": {
@@ -105,9 +125,9 @@
     },
     "tern-command-output/output command-step/4096-byte-frames/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 2554395.0
      },
@@ -124,9 +144,9 @@
     },
     "tern-command-output/output command-step/4096-byte-frames/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 37796.0
      },
@@ -156,9 +176,9 @@
     },
     "tern-command-output/output command-step/styled/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 311136.0
      },
@@ -175,9 +195,9 @@
     },
     "tern-command-output/output command-step/styled/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 21.0
      },
@@ -193,7 +213,12 @@
      "work": "13f2bd99"
     },
     "tern-command-output/output docker-log/4096-byte-chunks": {
-     "higher": null,
+     "higher": {
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "days": 1,
+      "reference": "493682e16c5968e63e4e02f65a56b986217c3706"
+     },
      "part": "compare",
      "runner": "ubuntu24 x86_64",
      "since": {
@@ -207,9 +232,9 @@
     },
     "tern-command-output/output docker-log/4096-byte-chunks/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 7824519.0
      },
@@ -226,9 +251,9 @@
     },
     "tern-command-output/output docker-log/4096-byte-chunks/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 113351.0
      },
@@ -258,9 +283,9 @@
     },
     "tern-conversation/conversation find-100/search/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 2419550.0
      },
@@ -277,9 +302,9 @@
     },
     "tern-conversation/conversation find-100/search/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 19705.0
      },
@@ -309,9 +334,9 @@
     },
     "tern-conversation/conversation find-100/segments/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 26478060.0
      },
@@ -328,9 +353,9 @@
     },
     "tern-conversation/conversation find-100/segments/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 42051.0
      },
@@ -360,9 +385,9 @@
     },
     "tern-conversation/conversation find-1000/search/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 24371900.0
      },
@@ -379,9 +404,9 @@
     },
     "tern-conversation/conversation find-1000/search/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 197005.0
      },
@@ -411,9 +436,9 @@
     },
     "tern-conversation/conversation find-1000/segments/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 264797610.0
      },
@@ -430,9 +455,9 @@
     },
     "tern-conversation/conversation find-1000/segments/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 420501.0
      },
@@ -462,9 +487,9 @@
     },
     "tern-conversation/conversation markdown/answer-images/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 26177420.0
      },
@@ -481,9 +506,9 @@
     },
     "tern-conversation/conversation markdown/answer-images/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 39150.0
      },
@@ -513,9 +538,9 @@
     },
     "tern-conversation/conversation markdown/link-labels/composed/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 0.0
      },
@@ -532,9 +557,9 @@
     },
     "tern-conversation/conversation markdown/link-labels/composed/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 0.0
      },
@@ -564,9 +589,9 @@
     },
     "tern-conversation/conversation markdown/link-labels/decomposed/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 26241480.0
      },
@@ -583,9 +608,9 @@
     },
     "tern-conversation/conversation markdown/link-labels/decomposed/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 39200.0
      },
@@ -615,9 +640,9 @@
     },
     "tern-conversation/conversation markdown/plain-text/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 26294660.0
      },
@@ -634,9 +659,9 @@
     },
     "tern-conversation/conversation markdown/plain-text/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 41400.0
      },
@@ -666,9 +691,9 @@
     },
     "tern-conversation/conversation messages-100/stream-a-turn/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 302294.0
      },
@@ -685,9 +710,9 @@
     },
     "tern-conversation/conversation messages-100/stream-a-turn/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 416.0
      },
@@ -717,9 +742,9 @@
     },
     "tern-conversation/conversation messages-1000/stream-a-turn/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 2793664.0
      },
@@ -736,9 +761,9 @@
     },
     "tern-conversation/conversation messages-1000/stream-a-turn/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 416.0
      },
@@ -787,9 +812,9 @@
     },
     "tern-conversation/conversation thread-stream/apply/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 249.0
      },
@@ -838,9 +863,9 @@
     },
     "tern-conversation/conversation thread-stream/decode-and-apply/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 14431.0
      },
@@ -870,9 +895,9 @@
     },
     "tern-core/shell shell-stream/apply/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 9216.0
      },
@@ -889,9 +914,9 @@
     },
     "tern-core/shell shell-stream/apply/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 256.0
      },
@@ -921,9 +946,9 @@
     },
     "tern-core/shell shell-stream/decode-and-apply/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 194651.0
      },
@@ -940,9 +965,9 @@
     },
     "tern-core/shell shell-stream/decode-and-apply/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 640.0
      },
@@ -972,9 +997,9 @@
     },
     "tern-core/shell threads-100/apply/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 91575.0
      },
@@ -991,9 +1016,9 @@
     },
     "tern-core/shell threads-100/apply/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 6105.0
      },
@@ -1023,9 +1048,9 @@
     },
     "tern-core/shell threads-1000/apply/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 8948250.0
      },
@@ -1042,9 +1067,9 @@
     },
     "tern-core/shell threads-1000/apply/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 596550.0
      },
@@ -1074,9 +1099,9 @@
     },
     "tern-git/diff large-file/lines/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 5242720.0
      },
@@ -1093,9 +1118,9 @@
     },
     "tern-git/diff large-file/lines/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 15.0
      },
@@ -1125,9 +1150,9 @@
     },
     "tern-git/diff large-file/parse/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 2080065.0
      },
@@ -1144,9 +1169,9 @@
     },
     "tern-git/diff large-file/parse/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 12.0
      },
@@ -1162,7 +1187,12 @@
      "work": "e3b1f324"
     },
     "tern-git/diff many-files/lines": {
-     "higher": null,
+     "higher": {
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "days": 1,
+      "reference": "493682e16c5968e63e4e02f65a56b986217c3706"
+     },
      "part": "compare",
      "runner": "ubuntu24 x86_64",
      "since": {
@@ -1176,9 +1206,9 @@
     },
     "tern-git/diff many-files/lines/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 1760000.0
      },
@@ -1195,9 +1225,9 @@
     },
     "tern-git/diff many-files/lines/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 3400.0
      },
@@ -1227,9 +1257,9 @@
     },
     "tern-git/diff many-files/parse/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 1638922.0
      },
@@ -1246,9 +1276,9 @@
     },
     "tern-git/diff many-files/parse/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 14011.0
      },
@@ -1264,12 +1294,7 @@
      "work": "73a16a17"
     },
     "tern-protocol/decode shadow-turn-items/envelope": {
-     "higher": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
-      "day": "2027-01-01",
-      "days": 1,
-      "reference": "493682e16c5968e63e4e02f65a56b986217c3706"
-     },
+     "higher": null,
      "part": "compare",
      "runner": "ubuntu24 x86_64",
      "since": {
@@ -1283,9 +1308,9 @@
     },
     "tern-protocol/decode shadow-turn-items/envelope/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 4392891.0
      },
@@ -1302,9 +1327,9 @@
     },
     "tern-protocol/decode shadow-turn-items/envelope/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 1156.0
      },
@@ -1334,9 +1359,9 @@
     },
     "tern-protocol/decode shadow-turn-items/values/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 1094947.0
      },
@@ -1353,9 +1378,9 @@
     },
     "tern-protocol/decode shadow-turn-items/values/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 546.0
      },
@@ -1385,9 +1410,9 @@
     },
     "tern-protocol/decode shell-stream/envelope/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 170207.0
      },
@@ -1404,9 +1429,9 @@
     },
     "tern-protocol/decode shell-stream/envelope/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 597.0
      },
@@ -1436,9 +1461,9 @@
     },
     "tern-protocol/decode shell-stream/values/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 24300.0
      },
@@ -1455,9 +1480,9 @@
     },
     "tern-protocol/decode shell-stream/values/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 39.0
      },
@@ -1473,12 +1498,7 @@
      "work": "0d1aeac1"
     },
     "tern-protocol/decode thread-stream/envelope": {
-     "higher": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
-      "day": "2027-01-01",
-      "days": 1,
-      "reference": "493682e16c5968e63e4e02f65a56b986217c3706"
-     },
+     "higher": null,
      "part": "compare",
      "runner": "ubuntu24 x86_64",
      "since": {
@@ -1492,9 +1512,9 @@
     },
     "tern-protocol/decode thread-stream/envelope/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 2252202.0
      },
@@ -1511,9 +1531,9 @@
     },
     "tern-protocol/decode thread-stream/envelope/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 11069.0
      },
@@ -1562,9 +1582,9 @@
     },
     "tern-protocol/decode thread-stream/values/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 3112.0
      },
@@ -1594,9 +1614,9 @@
     },
     "tern-server/reads long-thread/bounded/answer-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 467186.0
      },
@@ -1613,9 +1633,9 @@
     },
     "tern-server/reads long-thread/bounded/statements": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 430.0
      },
@@ -1664,9 +1684,9 @@
     },
     "tern-server/reads long-thread/complete/answer-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 7103826.0
      },
@@ -1683,9 +1703,9 @@
     },
     "tern-server/reads long-thread/complete/statements": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 22.0
      },
@@ -1702,9 +1722,9 @@
     },
     "tern-server/reads long-thread/complete/steps": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 45332.0
      },
@@ -1734,9 +1754,9 @@
     },
     "tern-server/reads long-thread/history-page/answer-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 247998.0
      },
@@ -1753,9 +1773,9 @@
     },
     "tern-server/reads long-thread/history-page/statements": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 14.0
      },
@@ -1772,9 +1792,9 @@
     },
     "tern-server/reads long-thread/history-page/steps": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 39432.0
      },
@@ -1804,9 +1824,9 @@
     },
     "tern-server/reads long-thread/resume/answer-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 167745.0
      },
@@ -1823,9 +1843,9 @@
     },
     "tern-server/reads long-thread/resume/statements": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 9.0
      },
@@ -1842,9 +1862,9 @@
     },
     "tern-server/reads long-thread/resume/steps": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 5253.0
      },
@@ -1874,9 +1894,9 @@
     },
     "tern-server/reads shell/resume/answer-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 285569.0
      },
@@ -1893,9 +1913,9 @@
     },
     "tern-server/reads shell/resume/statements": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 13.0
      },
@@ -1912,11 +1932,11 @@
     },
     "tern-server/reads shell/resume/steps": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
-      "value": 106660.0
+      "value": 106658.0
      },
      "part": "compare",
      "runner": "ubuntu24 x86_64",
@@ -1944,9 +1964,9 @@
     },
     "tern-server/startup first-shell/answer-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 348412.0
      },
@@ -1963,9 +1983,9 @@
     },
     "tern-server/startup first-shell/statements": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 9.0
      },
@@ -1982,11 +2002,11 @@
     },
     "tern-server/startup first-shell/steps": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
-      "value": 103057.0
+      "value": 103055.0
      },
      "part": "compare",
      "runner": "ubuntu24 x86_64",
@@ -2014,9 +2034,9 @@
     },
     "tern-server/startup ready/answer-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 92.0
      },
@@ -2033,9 +2053,9 @@
     },
     "tern-server/startup ready/statements": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 64.0
      },
@@ -2084,9 +2104,9 @@
     },
     "tern-terminal/emulator feed/1024-byte-chunks/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 29831680.0
      },
@@ -2103,9 +2123,9 @@
     },
     "tern-terminal/emulator feed/1024-byte-chunks/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 10005.0
      },
@@ -2135,9 +2155,9 @@
     },
     "tern-terminal/emulator feed/65536-byte-chunks/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 29831680.0
      },
@@ -2154,9 +2174,9 @@
     },
     "tern-terminal/emulator feed/65536-byte-chunks/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 10005.0
      },
@@ -2186,9 +2206,9 @@
     },
     "tern-terminal/emulator replay/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 29831680.0
      },
@@ -2205,9 +2225,9 @@
     },
     "tern-terminal/emulator replay/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "ubuntu24 x86_64",
       "value": 10005.0
      },
@@ -2227,377 +2247,377 @@
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "28cf8c60"
+     "work": "8ccec696"
     },
     "tern/memory idle/app": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "28cf8c60"
+     "work": "8ccec696"
     },
     "tern/memory idle/helpers": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "28cf8c60"
+     "work": "8ccec696"
     },
     "tern/memory idle/server": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "28cf8c60"
+     "work": "8ccec696"
     },
     "tern/memory loaded/all": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "38bf6eaa"
+     "work": "eff1804a"
     },
     "tern/memory loaded/app": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "38bf6eaa"
+     "work": "eff1804a"
     },
     "tern/memory loaded/helpers": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "38bf6eaa"
+     "work": "eff1804a"
     },
     "tern/memory loaded/server": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "38bf6eaa"
+     "work": "eff1804a"
     },
     "tern/memory retained/all": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "38bf6eaa"
+     "work": "eff1804a"
     },
     "tern/memory retained/app": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "38bf6eaa"
+     "work": "eff1804a"
     },
     "tern/memory retained/helpers": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "38bf6eaa"
+     "work": "eff1804a"
     },
     "tern/memory retained/server": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "38bf6eaa"
+     "work": "eff1804a"
     },
     "tern/memory scrolled/all": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "a1b89428"
+     "work": "1e74f790"
     },
     "tern/memory scrolled/app": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "a1b89428"
+     "work": "1e74f790"
     },
     "tern/memory scrolled/helpers": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "a1b89428"
+     "work": "1e74f790"
     },
     "tern/memory scrolled/server": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "a1b89428"
+     "work": "1e74f790"
     },
     "tern/scrolling messages/first-view": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "10fbe18e"
+     "work": "26ee0465"
     },
     "tern/scrolling messages/frame-median": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "10fbe18e"
+     "work": "26ee0465"
     },
     "tern/scrolling messages/frame-p95": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "10fbe18e"
+     "work": "26ee0465"
     },
     "tern/scrolling messages/frame-p99": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "10fbe18e"
+     "work": "26ee0465"
     },
     "tern/scrolling messages/frames-late": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Share",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "385b372b"
+     "work": "e2c089a6"
     },
     "tern/scrolling messages/frames-over-refresh": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Share",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "385b372b"
+     "work": "e2c089a6"
     },
     "tern/scrolling messages/older-page": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "351b6098"
+     "work": "e9a854cf"
     },
     "tern/scrolling work/first-view": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "0a862b7e"
+     "work": "2434b3ae"
     },
     "tern/scrolling work/frame-median": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "0a862b7e"
+     "work": "2434b3ae"
     },
     "tern/scrolling work/frame-p95": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "0a862b7e"
+     "work": "2434b3ae"
     },
     "tern/scrolling work/frame-p99": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "0a862b7e"
+     "work": "2434b3ae"
     },
     "tern/scrolling work/frames-late": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Share",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "48695b42"
+     "work": "766c8b28"
     },
     "tern/scrolling work/frames-over-refresh": {
      "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Share",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "48695b42"
+     "work": "766c8b28"
     },
     "tern/startup existing/conversation": {
      "higher": null,
@@ -2639,12 +2659,7 @@
      "work": "9828f7c5"
     },
     "tern/startup fresh/first-frame": {
-     "higher": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
-      "day": "2027-01-01",
-      "days": 1,
-      "reference": "493682e16c5968e63e4e02f65a56b986217c3706"
-     },
+     "higher": null,
      "part": "desktop",
      "runner": "ubuntu24 x86_64",
      "since": {
@@ -2711,27 +2726,42 @@
    }
   },
   "Windows": {
-   "checks": [],
+   "checks": [
+    {
+     "day": "2027-01-02",
+     "from": "c512b63012137a02f646a55bf2d720ab931503bf",
+     "from_position": 1335,
+     "names": [
+      "tern-conversation/conversation thread-stream/apply/allocated-bytes",
+      "tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes",
+      "tern-protocol/decode thread-stream/values/allocated-bytes",
+      "tern-server/reads long-thread/bounded/steps",
+      "tern-server/startup ready/steps"
+     ],
+     "to": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+     "to_position": 1394
+    }
+   ],
    "parts": {
     "compare": {
-     "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
-     "day": "2027-01-01",
+     "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+     "day": "2027-01-02",
      "outcome": "measured",
-     "position": 1335,
+     "position": 1394,
      "reference": "493682e16c5968e63e4e02f65a56b986217c3706",
      "runs": [
-      "53129770476"
+      "53284389793"
      ],
      "why": null
     },
     "desktop": {
-     "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
-     "day": "2027-01-01",
+     "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+     "day": "2027-01-02",
      "outcome": "measured",
-     "position": 1335,
+     "position": 1394,
      "reference": "493682e16c5968e63e4e02f65a56b986217c3706",
      "runs": [
-      "53129770476"
+      "53284389793"
      ],
      "why": null
     }
@@ -2752,9 +2782,9 @@
     },
     "tern-command-output/output command-step/256-byte-frames/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 2686253.0
      },
@@ -2771,9 +2801,9 @@
     },
     "tern-command-output/output command-step/256-byte-frames/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 41958.0
      },
@@ -2803,9 +2833,9 @@
     },
     "tern-command-output/output command-step/4096-byte-frames/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 2554395.0
      },
@@ -2822,9 +2852,9 @@
     },
     "tern-command-output/output command-step/4096-byte-frames/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 37796.0
      },
@@ -2854,9 +2884,9 @@
     },
     "tern-command-output/output command-step/styled/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 311136.0
      },
@@ -2873,9 +2903,9 @@
     },
     "tern-command-output/output command-step/styled/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 21.0
      },
@@ -2905,9 +2935,9 @@
     },
     "tern-command-output/output docker-log/4096-byte-chunks/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 7824519.0
      },
@@ -2924,9 +2954,9 @@
     },
     "tern-command-output/output docker-log/4096-byte-chunks/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 113351.0
      },
@@ -2956,9 +2986,9 @@
     },
     "tern-conversation/conversation find-100/search/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 2419550.0
      },
@@ -2975,9 +3005,9 @@
     },
     "tern-conversation/conversation find-100/search/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 19705.0
      },
@@ -3007,9 +3037,9 @@
     },
     "tern-conversation/conversation find-100/segments/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 26478060.0
      },
@@ -3026,9 +3056,9 @@
     },
     "tern-conversation/conversation find-100/segments/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 42051.0
      },
@@ -3058,9 +3088,9 @@
     },
     "tern-conversation/conversation find-1000/search/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 24371900.0
      },
@@ -3077,9 +3107,9 @@
     },
     "tern-conversation/conversation find-1000/search/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 197005.0
      },
@@ -3109,9 +3139,9 @@
     },
     "tern-conversation/conversation find-1000/segments/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 264797610.0
      },
@@ -3128,9 +3158,9 @@
     },
     "tern-conversation/conversation find-1000/segments/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 420501.0
      },
@@ -3160,9 +3190,9 @@
     },
     "tern-conversation/conversation markdown/answer-images/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 26177420.0
      },
@@ -3179,9 +3209,9 @@
     },
     "tern-conversation/conversation markdown/answer-images/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 39150.0
      },
@@ -3197,12 +3227,7 @@
      "work": "b850430b"
     },
     "tern-conversation/conversation markdown/link-labels/composed": {
-     "higher": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
-      "day": "2027-01-01",
-      "days": 1,
-      "reference": "493682e16c5968e63e4e02f65a56b986217c3706"
-     },
+     "higher": null,
      "part": "compare",
      "runner": "win25-vs2026 AMD64",
      "since": {
@@ -3216,9 +3241,9 @@
     },
     "tern-conversation/conversation markdown/link-labels/composed/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 0.0
      },
@@ -3235,9 +3260,9 @@
     },
     "tern-conversation/conversation markdown/link-labels/composed/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 0.0
      },
@@ -3267,9 +3292,9 @@
     },
     "tern-conversation/conversation markdown/link-labels/decomposed/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 26241480.0
      },
@@ -3286,9 +3311,9 @@
     },
     "tern-conversation/conversation markdown/link-labels/decomposed/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 39200.0
      },
@@ -3318,9 +3343,9 @@
     },
     "tern-conversation/conversation markdown/plain-text/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 26294660.0
      },
@@ -3337,9 +3362,9 @@
     },
     "tern-conversation/conversation markdown/plain-text/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 41400.0
      },
@@ -3369,9 +3394,9 @@
     },
     "tern-conversation/conversation messages-100/stream-a-turn/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 302294.0
      },
@@ -3388,9 +3413,9 @@
     },
     "tern-conversation/conversation messages-100/stream-a-turn/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 416.0
      },
@@ -3420,9 +3445,9 @@
     },
     "tern-conversation/conversation messages-1000/stream-a-turn/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 2793664.0
      },
@@ -3439,9 +3464,9 @@
     },
     "tern-conversation/conversation messages-1000/stream-a-turn/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 416.0
      },
@@ -3490,9 +3515,9 @@
     },
     "tern-conversation/conversation thread-stream/apply/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 249.0
      },
@@ -3541,9 +3566,9 @@
     },
     "tern-conversation/conversation thread-stream/decode-and-apply/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 14431.0
      },
@@ -3573,9 +3598,9 @@
     },
     "tern-core/shell shell-stream/apply/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 9216.0
      },
@@ -3592,9 +3617,9 @@
     },
     "tern-core/shell shell-stream/apply/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 256.0
      },
@@ -3624,9 +3649,9 @@
     },
     "tern-core/shell shell-stream/decode-and-apply/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 194651.0
      },
@@ -3643,9 +3668,9 @@
     },
     "tern-core/shell shell-stream/decode-and-apply/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 640.0
      },
@@ -3675,9 +3700,9 @@
     },
     "tern-core/shell threads-100/apply/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 91575.0
      },
@@ -3694,9 +3719,9 @@
     },
     "tern-core/shell threads-100/apply/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 6105.0
      },
@@ -3726,9 +3751,9 @@
     },
     "tern-core/shell threads-1000/apply/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 8948250.0
      },
@@ -3745,9 +3770,9 @@
     },
     "tern-core/shell threads-1000/apply/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 596550.0
      },
@@ -3777,9 +3802,9 @@
     },
     "tern-git/diff large-file/lines/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 5242720.0
      },
@@ -3796,9 +3821,9 @@
     },
     "tern-git/diff large-file/lines/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 15.0
      },
@@ -3828,9 +3853,9 @@
     },
     "tern-git/diff large-file/parse/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 2080065.0
      },
@@ -3847,9 +3872,9 @@
     },
     "tern-git/diff large-file/parse/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 12.0
      },
@@ -3879,9 +3904,9 @@
     },
     "tern-git/diff many-files/lines/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 1760000.0
      },
@@ -3898,9 +3923,9 @@
     },
     "tern-git/diff many-files/lines/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 3400.0
      },
@@ -3930,9 +3955,9 @@
     },
     "tern-git/diff many-files/parse/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 1638922.0
      },
@@ -3949,9 +3974,9 @@
     },
     "tern-git/diff many-files/parse/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 14011.0
      },
@@ -3981,9 +4006,9 @@
     },
     "tern-protocol/decode shadow-turn-items/envelope/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 4392891.0
      },
@@ -4000,9 +4025,9 @@
     },
     "tern-protocol/decode shadow-turn-items/envelope/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 1156.0
      },
@@ -4032,9 +4057,9 @@
     },
     "tern-protocol/decode shadow-turn-items/values/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 1094947.0
      },
@@ -4051,9 +4076,9 @@
     },
     "tern-protocol/decode shadow-turn-items/values/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 546.0
      },
@@ -4083,9 +4108,9 @@
     },
     "tern-protocol/decode shell-stream/envelope/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 170207.0
      },
@@ -4102,9 +4127,9 @@
     },
     "tern-protocol/decode shell-stream/envelope/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 597.0
      },
@@ -4134,9 +4159,9 @@
     },
     "tern-protocol/decode shell-stream/values/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 24300.0
      },
@@ -4153,9 +4178,9 @@
     },
     "tern-protocol/decode shell-stream/values/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 39.0
      },
@@ -4185,9 +4210,9 @@
     },
     "tern-protocol/decode thread-stream/envelope/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 2252202.0
      },
@@ -4204,9 +4229,9 @@
     },
     "tern-protocol/decode thread-stream/envelope/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 11069.0
      },
@@ -4255,9 +4280,9 @@
     },
     "tern-protocol/decode thread-stream/values/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 3112.0
      },
@@ -4287,9 +4312,9 @@
     },
     "tern-server/reads long-thread/bounded/answer-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 467330.0
      },
@@ -4306,9 +4331,9 @@
     },
     "tern-server/reads long-thread/bounded/statements": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 430.0
      },
@@ -4357,9 +4382,9 @@
     },
     "tern-server/reads long-thread/complete/answer-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 7106630.0
      },
@@ -4376,9 +4401,9 @@
     },
     "tern-server/reads long-thread/complete/statements": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 22.0
      },
@@ -4395,9 +4420,9 @@
     },
     "tern-server/reads long-thread/complete/steps": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 45332.0
      },
@@ -4427,9 +4452,9 @@
     },
     "tern-server/reads long-thread/history-page/answer-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 248138.0
      },
@@ -4446,9 +4471,9 @@
     },
     "tern-server/reads long-thread/history-page/statements": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 14.0
      },
@@ -4465,9 +4490,9 @@
     },
     "tern-server/reads long-thread/history-page/steps": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 39432.0
      },
@@ -4497,9 +4522,9 @@
     },
     "tern-server/reads long-thread/resume/answer-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 167783.0
      },
@@ -4516,9 +4541,9 @@
     },
     "tern-server/reads long-thread/resume/statements": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 9.0
      },
@@ -4535,9 +4560,9 @@
     },
     "tern-server/reads long-thread/resume/steps": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 5253.0
      },
@@ -4567,9 +4592,9 @@
     },
     "tern-server/reads shell/resume/answer-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 285649.0
      },
@@ -4586,9 +4611,9 @@
     },
     "tern-server/reads shell/resume/statements": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 13.0
      },
@@ -4605,11 +4630,11 @@
     },
     "tern-server/reads shell/resume/steps": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
-      "value": 106660.0
+      "value": 106658.0
      },
      "part": "compare",
      "runner": "win25-vs2026 AMD64",
@@ -4637,9 +4662,9 @@
     },
     "tern-server/startup first-shell/answer-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 348452.0
      },
@@ -4656,9 +4681,9 @@
     },
     "tern-server/startup first-shell/statements": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 9.0
      },
@@ -4675,11 +4700,11 @@
     },
     "tern-server/startup first-shell/steps": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
-      "value": 103057.0
+      "value": 103055.0
      },
      "part": "compare",
      "runner": "win25-vs2026 AMD64",
@@ -4707,9 +4732,9 @@
     },
     "tern-server/startup ready/answer-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 92.0
      },
@@ -4726,9 +4751,9 @@
     },
     "tern-server/startup ready/statements": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 64.0
      },
@@ -4777,9 +4802,9 @@
     },
     "tern-terminal/emulator feed/1024-byte-chunks/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 29831680.0
      },
@@ -4796,9 +4821,9 @@
     },
     "tern-terminal/emulator feed/1024-byte-chunks/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 10005.0
      },
@@ -4828,9 +4853,9 @@
     },
     "tern-terminal/emulator feed/65536-byte-chunks/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 29831680.0
      },
@@ -4847,9 +4872,9 @@
     },
     "tern-terminal/emulator feed/65536-byte-chunks/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 10005.0
      },
@@ -4879,9 +4904,9 @@
     },
     "tern-terminal/emulator replay/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 29831680.0
      },
@@ -4898,9 +4923,9 @@
     },
     "tern-terminal/emulator replay/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "win25-vs2026 AMD64",
       "value": 10005.0
      },
@@ -4920,286 +4945,460 @@
      "part": "desktop",
      "runner": "win25-vs2026 AMD64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "378409fb"
+     "work": "013a06e2"
     },
     "tern/memory idle/app": {
-     "higher": null,
+     "higher": {
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "days": 1,
+      "reference": "493682e16c5968e63e4e02f65a56b986217c3706"
+     },
      "part": "desktop",
      "runner": "win25-vs2026 AMD64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "378409fb"
+     "work": "013a06e2"
     },
     "tern/memory idle/helpers": {
      "higher": null,
      "part": "desktop",
      "runner": "win25-vs2026 AMD64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "378409fb"
+     "work": "013a06e2"
     },
     "tern/memory idle/server": {
      "higher": null,
      "part": "desktop",
      "runner": "win25-vs2026 AMD64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "378409fb"
+     "work": "013a06e2"
     },
     "tern/memory loaded/all": {
      "higher": null,
      "part": "desktop",
      "runner": "win25-vs2026 AMD64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "d40897a0"
+     "work": "7c11570e"
     },
     "tern/memory loaded/app": {
      "higher": null,
      "part": "desktop",
      "runner": "win25-vs2026 AMD64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "d40897a0"
+     "work": "7c11570e"
     },
     "tern/memory loaded/helpers": {
      "higher": null,
      "part": "desktop",
      "runner": "win25-vs2026 AMD64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "d40897a0"
+     "work": "7c11570e"
     },
     "tern/memory loaded/server": {
      "higher": null,
      "part": "desktop",
      "runner": "win25-vs2026 AMD64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "d40897a0"
+     "work": "7c11570e"
     },
     "tern/memory retained/all": {
      "higher": null,
      "part": "desktop",
      "runner": "win25-vs2026 AMD64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "d40897a0"
+     "work": "7c11570e"
     },
     "tern/memory retained/app": {
      "higher": null,
      "part": "desktop",
      "runner": "win25-vs2026 AMD64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "d40897a0"
+     "work": "7c11570e"
     },
     "tern/memory retained/helpers": {
      "higher": null,
      "part": "desktop",
      "runner": "win25-vs2026 AMD64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "d40897a0"
+     "work": "7c11570e"
     },
     "tern/memory retained/server": {
      "higher": null,
      "part": "desktop",
      "runner": "win25-vs2026 AMD64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "d40897a0"
+     "work": "7c11570e"
     },
     "tern/memory scrolled/all": {
      "higher": null,
      "part": "desktop",
      "runner": "win25-vs2026 AMD64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "37409f18"
+     "work": "eac0f3b2"
     },
     "tern/memory scrolled/app": {
      "higher": null,
      "part": "desktop",
      "runner": "win25-vs2026 AMD64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "37409f18"
+     "work": "eac0f3b2"
     },
     "tern/memory scrolled/helpers": {
      "higher": null,
      "part": "desktop",
      "runner": "win25-vs2026 AMD64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "37409f18"
+     "work": "eac0f3b2"
     },
     "tern/memory scrolled/server": {
      "higher": null,
      "part": "desktop",
      "runner": "win25-vs2026 AMD64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "37409f18"
+     "work": "eac0f3b2"
+    },
+    "tern/scrolling messages/first-view": {
+     "higher": null,
+     "part": "desktop",
+     "runner": "win25-vs2026 AMD64",
+     "since": {
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "it is its first result"
+     },
+     "table": "Time",
+     "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
+     "work": "ee34c59c"
+    },
+    "tern/scrolling messages/frame-median": {
+     "higher": null,
+     "part": "desktop",
+     "runner": "win25-vs2026 AMD64",
+     "since": {
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "it is its first result"
+     },
+     "table": "Time",
+     "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
+     "work": "ee34c59c"
+    },
+    "tern/scrolling messages/frame-p95": {
+     "higher": null,
+     "part": "desktop",
+     "runner": "win25-vs2026 AMD64",
+     "since": {
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "it is its first result"
+     },
+     "table": "Time",
+     "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
+     "work": "ee34c59c"
+    },
+    "tern/scrolling messages/frame-p99": {
+     "higher": null,
+     "part": "desktop",
+     "runner": "win25-vs2026 AMD64",
+     "since": {
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "it is its first result"
+     },
+     "table": "Time",
+     "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
+     "work": "ee34c59c"
+    },
+    "tern/scrolling messages/frames-late": {
+     "higher": null,
+     "part": "desktop",
+     "runner": "win25-vs2026 AMD64",
+     "since": {
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "it is its first result"
+     },
+     "table": "Share",
+     "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
+     "work": "70649fb0"
+    },
+    "tern/scrolling messages/frames-over-refresh": {
+     "higher": null,
+     "part": "desktop",
+     "runner": "win25-vs2026 AMD64",
+     "since": {
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "it is its first result"
+     },
+     "table": "Share",
+     "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
+     "work": "70649fb0"
+    },
+    "tern/scrolling messages/older-page": {
+     "higher": null,
+     "part": "desktop",
+     "runner": "win25-vs2026 AMD64",
+     "since": {
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "it is its first result"
+     },
+     "table": "Time",
+     "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
+     "work": "a55e8353"
     },
     "tern/scrolling pages/first-view": {
      "higher": null,
      "part": "desktop",
      "runner": "win25-vs2026 AMD64",
      "since": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
-      "day": "2027-01-01",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "59e80e9f"
+     "work": "8d91186b"
     },
     "tern/scrolling pages/frame-median": {
      "higher": null,
      "part": "desktop",
      "runner": "win25-vs2026 AMD64",
      "since": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
-      "day": "2027-01-01",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "59e80e9f"
+     "work": "8d91186b"
     },
     "tern/scrolling pages/frame-p95": {
      "higher": null,
      "part": "desktop",
      "runner": "win25-vs2026 AMD64",
      "since": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
-      "day": "2027-01-01",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "59e80e9f"
+     "work": "8d91186b"
     },
     "tern/scrolling pages/frame-p99": {
      "higher": null,
      "part": "desktop",
      "runner": "win25-vs2026 AMD64",
      "since": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
-      "day": "2027-01-01",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "59e80e9f"
+     "work": "8d91186b"
     },
     "tern/scrolling pages/frames-late": {
      "higher": null,
      "part": "desktop",
      "runner": "win25-vs2026 AMD64",
      "since": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
-      "day": "2027-01-01",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Share",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "9af96f08"
+     "work": "75134fa2"
     },
     "tern/scrolling pages/frames-over-refresh": {
      "higher": null,
      "part": "desktop",
      "runner": "win25-vs2026 AMD64",
      "since": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
-      "day": "2027-01-01",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
+     },
+     "table": "Share",
+     "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
+     "work": "75134fa2"
+    },
+    "tern/scrolling work/first-view": {
+     "higher": null,
+     "part": "desktop",
+     "runner": "win25-vs2026 AMD64",
+     "since": {
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "it is its first result"
+     },
+     "table": "Time",
+     "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
+     "work": "95f8ada4"
+    },
+    "tern/scrolling work/frame-median": {
+     "higher": null,
+     "part": "desktop",
+     "runner": "win25-vs2026 AMD64",
+     "since": {
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "it is its first result"
+     },
+     "table": "Time",
+     "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
+     "work": "95f8ada4"
+    },
+    "tern/scrolling work/frame-p95": {
+     "higher": null,
+     "part": "desktop",
+     "runner": "win25-vs2026 AMD64",
+     "since": {
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "it is its first result"
+     },
+     "table": "Time",
+     "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
+     "work": "95f8ada4"
+    },
+    "tern/scrolling work/frame-p99": {
+     "higher": null,
+     "part": "desktop",
+     "runner": "win25-vs2026 AMD64",
+     "since": {
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "it is its first result"
+     },
+     "table": "Time",
+     "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
+     "work": "95f8ada4"
+    },
+    "tern/scrolling work/frames-late": {
+     "higher": null,
+     "part": "desktop",
+     "runner": "win25-vs2026 AMD64",
+     "since": {
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
       "why": "it is its first result"
      },
      "table": "Share",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "9af96f08"
+     "work": "0a7e1ba9"
+    },
+    "tern/scrolling work/frames-over-refresh": {
+     "higher": null,
+     "part": "desktop",
+     "runner": "win25-vs2026 AMD64",
+     "since": {
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "it is its first result"
+     },
+     "table": "Share",
+     "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
+     "work": "0a7e1ba9"
     },
     "tern/startup existing/conversation": {
      "higher": null,
@@ -5308,27 +5507,42 @@
    }
   },
   "macOS": {
-   "checks": [],
+   "checks": [
+    {
+     "day": "2027-01-02",
+     "from": "c512b63012137a02f646a55bf2d720ab931503bf",
+     "from_position": 1335,
+     "names": [
+      "tern-conversation/conversation thread-stream/apply/allocated-bytes",
+      "tern-conversation/conversation thread-stream/decode-and-apply/allocated-bytes",
+      "tern-protocol/decode thread-stream/values/allocated-bytes",
+      "tern-server/reads long-thread/bounded/steps",
+      "tern-server/startup ready/steps"
+     ],
+     "to": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+     "to_position": 1394
+    }
+   ],
    "parts": {
     "compare": {
-     "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
-     "day": "2027-01-01",
+     "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+     "day": "2027-01-02",
      "outcome": "measured",
-     "position": 1335,
+     "position": 1394,
      "reference": "493682e16c5968e63e4e02f65a56b986217c3706",
      "runs": [
-      "53129770476"
+      "53284389793"
      ],
      "why": null
     },
     "desktop": {
-     "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
-     "day": "2027-01-01",
+     "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+     "day": "2027-01-02",
      "outcome": "measured",
-     "position": 1335,
+     "position": 1394,
      "reference": "493682e16c5968e63e4e02f65a56b986217c3706",
      "runs": [
-      "53129770476"
+      "53284389793"
      ],
      "why": null
     }
@@ -5349,9 +5563,9 @@
     },
     "tern-command-output/output command-step/256-byte-frames/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 2686253.0
      },
@@ -5368,9 +5582,9 @@
     },
     "tern-command-output/output command-step/256-byte-frames/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 41958.0
      },
@@ -5400,9 +5614,9 @@
     },
     "tern-command-output/output command-step/4096-byte-frames/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 2554395.0
      },
@@ -5419,9 +5633,9 @@
     },
     "tern-command-output/output command-step/4096-byte-frames/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 37796.0
      },
@@ -5451,9 +5665,9 @@
     },
     "tern-command-output/output command-step/styled/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 311136.0
      },
@@ -5470,9 +5684,9 @@
     },
     "tern-command-output/output command-step/styled/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 21.0
      },
@@ -5502,9 +5716,9 @@
     },
     "tern-command-output/output docker-log/4096-byte-chunks/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 7824519.0
      },
@@ -5521,9 +5735,9 @@
     },
     "tern-command-output/output docker-log/4096-byte-chunks/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 113351.0
      },
@@ -5553,9 +5767,9 @@
     },
     "tern-conversation/conversation find-100/search/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 2419550.0
      },
@@ -5572,9 +5786,9 @@
     },
     "tern-conversation/conversation find-100/search/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 19705.0
      },
@@ -5604,9 +5818,9 @@
     },
     "tern-conversation/conversation find-100/segments/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 26478060.0
      },
@@ -5623,9 +5837,9 @@
     },
     "tern-conversation/conversation find-100/segments/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 42051.0
      },
@@ -5655,9 +5869,9 @@
     },
     "tern-conversation/conversation find-1000/search/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 24371900.0
      },
@@ -5674,9 +5888,9 @@
     },
     "tern-conversation/conversation find-1000/search/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 197005.0
      },
@@ -5706,9 +5920,9 @@
     },
     "tern-conversation/conversation find-1000/segments/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 264797610.0
      },
@@ -5725,9 +5939,9 @@
     },
     "tern-conversation/conversation find-1000/segments/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 420501.0
      },
@@ -5757,9 +5971,9 @@
     },
     "tern-conversation/conversation markdown/answer-images/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 26177420.0
      },
@@ -5776,9 +5990,9 @@
     },
     "tern-conversation/conversation markdown/answer-images/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 39150.0
      },
@@ -5808,9 +6022,9 @@
     },
     "tern-conversation/conversation markdown/link-labels/composed/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 0.0
      },
@@ -5827,9 +6041,9 @@
     },
     "tern-conversation/conversation markdown/link-labels/composed/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 0.0
      },
@@ -5859,9 +6073,9 @@
     },
     "tern-conversation/conversation markdown/link-labels/decomposed/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 26241480.0
      },
@@ -5878,9 +6092,9 @@
     },
     "tern-conversation/conversation markdown/link-labels/decomposed/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 39200.0
      },
@@ -5910,9 +6124,9 @@
     },
     "tern-conversation/conversation markdown/plain-text/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 26294660.0
      },
@@ -5929,9 +6143,9 @@
     },
     "tern-conversation/conversation markdown/plain-text/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 41400.0
      },
@@ -5961,9 +6175,9 @@
     },
     "tern-conversation/conversation messages-100/stream-a-turn/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 302294.0
      },
@@ -5980,9 +6194,9 @@
     },
     "tern-conversation/conversation messages-100/stream-a-turn/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 416.0
      },
@@ -6012,9 +6226,9 @@
     },
     "tern-conversation/conversation messages-1000/stream-a-turn/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 2793664.0
      },
@@ -6031,9 +6245,9 @@
     },
     "tern-conversation/conversation messages-1000/stream-a-turn/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 416.0
      },
@@ -6082,9 +6296,9 @@
     },
     "tern-conversation/conversation thread-stream/apply/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 249.0
      },
@@ -6133,9 +6347,9 @@
     },
     "tern-conversation/conversation thread-stream/decode-and-apply/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 14431.0
      },
@@ -6165,9 +6379,9 @@
     },
     "tern-core/shell shell-stream/apply/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 9216.0
      },
@@ -6184,9 +6398,9 @@
     },
     "tern-core/shell shell-stream/apply/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 256.0
      },
@@ -6216,9 +6430,9 @@
     },
     "tern-core/shell shell-stream/decode-and-apply/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 194203.0
      },
@@ -6235,9 +6449,9 @@
     },
     "tern-core/shell shell-stream/decode-and-apply/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 640.0
      },
@@ -6267,9 +6481,9 @@
     },
     "tern-core/shell threads-100/apply/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 91575.0
      },
@@ -6286,9 +6500,9 @@
     },
     "tern-core/shell threads-100/apply/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 6105.0
      },
@@ -6318,9 +6532,9 @@
     },
     "tern-core/shell threads-1000/apply/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 8948250.0
      },
@@ -6337,9 +6551,9 @@
     },
     "tern-core/shell threads-1000/apply/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 596550.0
      },
@@ -6369,9 +6583,9 @@
     },
     "tern-git/diff large-file/lines/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 5242720.0
      },
@@ -6388,9 +6602,9 @@
     },
     "tern-git/diff large-file/lines/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 15.0
      },
@@ -6420,9 +6634,9 @@
     },
     "tern-git/diff large-file/parse/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 2080065.0
      },
@@ -6439,9 +6653,9 @@
     },
     "tern-git/diff large-file/parse/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 12.0
      },
@@ -6471,9 +6685,9 @@
     },
     "tern-git/diff many-files/lines/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 1760000.0
      },
@@ -6490,9 +6704,9 @@
     },
     "tern-git/diff many-files/lines/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 3400.0
      },
@@ -6522,9 +6736,9 @@
     },
     "tern-git/diff many-files/parse/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 1638922.0
      },
@@ -6541,9 +6755,9 @@
     },
     "tern-git/diff many-files/parse/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 14011.0
      },
@@ -6573,9 +6787,9 @@
     },
     "tern-protocol/decode shadow-turn-items/envelope/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 4392115.0
      },
@@ -6592,9 +6806,9 @@
     },
     "tern-protocol/decode shadow-turn-items/envelope/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 1156.0
      },
@@ -6624,9 +6838,9 @@
     },
     "tern-protocol/decode shadow-turn-items/values/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 1094803.0
      },
@@ -6643,9 +6857,9 @@
     },
     "tern-protocol/decode shadow-turn-items/values/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 546.0
      },
@@ -6675,9 +6889,9 @@
     },
     "tern-protocol/decode shell-stream/envelope/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 169783.0
      },
@@ -6694,9 +6908,9 @@
     },
     "tern-protocol/decode shell-stream/envelope/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 597.0
      },
@@ -6726,9 +6940,9 @@
     },
     "tern-protocol/decode shell-stream/values/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 24276.0
      },
@@ -6745,9 +6959,9 @@
     },
     "tern-protocol/decode shell-stream/values/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 39.0
      },
@@ -6777,9 +6991,9 @@
     },
     "tern-protocol/decode thread-stream/envelope/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 2242994.0
      },
@@ -6796,9 +7010,9 @@
     },
     "tern-protocol/decode thread-stream/envelope/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 11069.0
      },
@@ -6847,9 +7061,9 @@
     },
     "tern-protocol/decode thread-stream/values/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 3112.0
      },
@@ -6879,9 +7093,9 @@
     },
     "tern-server/reads long-thread/bounded/answer-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 467186.0
      },
@@ -6898,9 +7112,9 @@
     },
     "tern-server/reads long-thread/bounded/statements": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 430.0
      },
@@ -6949,9 +7163,9 @@
     },
     "tern-server/reads long-thread/complete/answer-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 7103826.0
      },
@@ -6968,9 +7182,9 @@
     },
     "tern-server/reads long-thread/complete/statements": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 22.0
      },
@@ -6987,9 +7201,9 @@
     },
     "tern-server/reads long-thread/complete/steps": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 45332.0
      },
@@ -7019,9 +7233,9 @@
     },
     "tern-server/reads long-thread/history-page/answer-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 247998.0
      },
@@ -7038,9 +7252,9 @@
     },
     "tern-server/reads long-thread/history-page/statements": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 14.0
      },
@@ -7057,9 +7271,9 @@
     },
     "tern-server/reads long-thread/history-page/steps": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 39432.0
      },
@@ -7089,9 +7303,9 @@
     },
     "tern-server/reads long-thread/resume/answer-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 167745.0
      },
@@ -7108,9 +7322,9 @@
     },
     "tern-server/reads long-thread/resume/statements": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 9.0
      },
@@ -7127,9 +7341,9 @@
     },
     "tern-server/reads long-thread/resume/steps": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 5253.0
      },
@@ -7159,9 +7373,9 @@
     },
     "tern-server/reads shell/resume/answer-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 285569.0
      },
@@ -7178,9 +7392,9 @@
     },
     "tern-server/reads shell/resume/statements": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 13.0
      },
@@ -7197,11 +7411,11 @@
     },
     "tern-server/reads shell/resume/steps": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
-      "value": 106660.0
+      "value": 106658.0
      },
      "part": "compare",
      "runner": "macos26 arm64",
@@ -7229,9 +7443,9 @@
     },
     "tern-server/startup first-shell/answer-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 348412.0
      },
@@ -7248,9 +7462,9 @@
     },
     "tern-server/startup first-shell/statements": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 9.0
      },
@@ -7267,11 +7481,11 @@
     },
     "tern-server/startup first-shell/steps": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
-      "value": 103057.0
+      "value": 103055.0
      },
      "part": "compare",
      "runner": "macos26 arm64",
@@ -7299,9 +7513,9 @@
     },
     "tern-server/startup ready/answer-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 92.0
      },
@@ -7318,9 +7532,9 @@
     },
     "tern-server/startup ready/statements": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 64.0
      },
@@ -7369,9 +7583,9 @@
     },
     "tern-terminal/emulator feed/1024-byte-chunks/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 29831680.0
      },
@@ -7388,9 +7602,9 @@
     },
     "tern-terminal/emulator feed/1024-byte-chunks/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 10005.0
      },
@@ -7420,9 +7634,9 @@
     },
     "tern-terminal/emulator feed/65536-byte-chunks/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 29831680.0
      },
@@ -7439,9 +7653,9 @@
     },
     "tern-terminal/emulator feed/65536-byte-chunks/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 10005.0
      },
@@ -7471,9 +7685,9 @@
     },
     "tern-terminal/emulator replay/allocated-bytes": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 29831680.0
      },
@@ -7490,9 +7704,9 @@
     },
     "tern-terminal/emulator replay/allocations": {
      "level": {
-      "commit": "c512b63012137a02f646a55bf2d720ab931503bf",
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
       "noise": 0.0,
-      "position": 1335,
+      "position": 1394,
       "runner": "macos26 arm64",
       "value": 10005.0
      },
@@ -7512,455 +7726,455 @@
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "96c160f9"
+     "work": "719d5310"
     },
     "tern/memory idle/app": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "96c160f9"
+     "work": "719d5310"
     },
     "tern/memory idle/helpers": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "96c160f9"
+     "work": "719d5310"
     },
     "tern/memory idle/server": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "96c160f9"
+     "work": "719d5310"
     },
     "tern/memory loaded/all": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "842027cf"
+     "work": "0154376c"
     },
     "tern/memory loaded/app": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "842027cf"
+     "work": "0154376c"
     },
     "tern/memory loaded/helpers": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "842027cf"
+     "work": "0154376c"
     },
     "tern/memory loaded/server": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "842027cf"
+     "work": "0154376c"
     },
     "tern/memory retained/all": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "842027cf"
+     "work": "0154376c"
     },
     "tern/memory retained/app": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "842027cf"
+     "work": "0154376c"
     },
     "tern/memory retained/helpers": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "842027cf"
+     "work": "0154376c"
     },
     "tern/memory retained/server": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "842027cf"
+     "work": "0154376c"
     },
     "tern/memory scrolled/all": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "8092b198"
+     "work": "1fd2039f"
     },
     "tern/memory scrolled/app": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "8092b198"
+     "work": "1fd2039f"
     },
     "tern/memory scrolled/helpers": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "8092b198"
+     "work": "1fd2039f"
     },
     "tern/memory scrolled/server": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Memory",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "8092b198"
+     "work": "1fd2039f"
     },
     "tern/scrolling messages/first-view": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "b3b0905b"
+     "work": "fdb23286"
     },
     "tern/scrolling messages/frame-median": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "b3b0905b"
+     "work": "fdb23286"
     },
     "tern/scrolling messages/frame-p95": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "b3b0905b"
+     "work": "fdb23286"
     },
     "tern/scrolling messages/frame-p99": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "b3b0905b"
+     "work": "fdb23286"
     },
     "tern/scrolling messages/frames-late": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Share",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "c0631090"
+     "work": "18f4d457"
     },
     "tern/scrolling messages/frames-over-refresh": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Share",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "c0631090"
+     "work": "18f4d457"
     },
     "tern/scrolling messages/older-page": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "bc440e06"
+     "work": "cf721e63"
     },
     "tern/scrolling pages/first-view": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "c2cf4759"
+     "work": "3222b4a3"
     },
     "tern/scrolling pages/frame-median": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "c2cf4759"
+     "work": "3222b4a3"
     },
     "tern/scrolling pages/frame-p95": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "c2cf4759"
+     "work": "3222b4a3"
     },
     "tern/scrolling pages/frame-p99": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "c2cf4759"
+     "work": "3222b4a3"
     },
     "tern/scrolling pages/frames-late": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Share",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "962dd0db"
+     "work": "e4f372fa"
     },
     "tern/scrolling pages/frames-over-refresh": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Share",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "962dd0db"
+     "work": "e4f372fa"
     },
     "tern/scrolling work/first-view": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "71513f3d"
+     "work": "d0161bf3"
     },
     "tern/scrolling work/frame-median": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "71513f3d"
+     "work": "d0161bf3"
     },
     "tern/scrolling work/frame-p95": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "71513f3d"
+     "work": "d0161bf3"
     },
     "tern/scrolling work/frame-p99": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Time",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "71513f3d"
+     "work": "d0161bf3"
     },
     "tern/scrolling work/frames-late": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Share",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "e11b8cdc"
+     "work": "1e924058"
     },
     "tern/scrolling work/frames-over-refresh": {
      "higher": null,
      "part": "desktop",
      "runner": "macos26 arm64",
      "since": {
-      "commit": "0add237553e3a800f98001a8433f7497a5509fc3",
-      "day": "2026-12-31",
-      "why": "it is its first result"
+      "commit": "011dbb6133c9716493f82aaddb4479173e84fd5a",
+      "day": "2027-01-02",
+      "why": "the workload changed"
      },
      "table": "Share",
      "toolchain": "rustc 1.99.1 (58cf8f9c3 2026-10-13), Node v26.13.1",
-     "work": "e11b8cdc"
+     "work": "1e924058"
     },
     "tern/startup existing/conversation": {
      "higher": null,
