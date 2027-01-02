@@ -26,6 +26,7 @@ pub mod device_video;
 pub mod hub;
 pub mod mac_app;
 pub mod mini_player;
+pub mod remote;
 pub mod seat;
 #[cfg(not(target_family = "wasm"))]
 pub mod server;
