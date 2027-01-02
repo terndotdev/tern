@@ -12,11 +12,21 @@ SPEC.loader.exec_module(web_theme)
 FIXED = "pub fn claude_mark() -> Hsla {\n    rgb(0xd97757).into()\n}\n"
 
 
+def code(line, comment):
+    return {
+        "editor.background": line,
+        "editor.line_number": line,
+        "created": comment,
+        "created.background": comment,
+        "syntax": {"comment": {"color": comment}, "emphasis": {"font_style": "italic"}},
+    }
+
+
 def themes(light, dark, surfaces=({"message": "#eeeeee"}, {"message": "#111111"})):
     return json.dumps({
         "themes": [
-            {"name": "Light", "mode": "light", "colors": light, "surfaces": surfaces[0], "terminal": {"bright_red": "#a40e26"}},
-            {"name": "Dark", "mode": "dark", "colors": dark, "surfaces": surfaces[1], "terminal": {"bright_red": "#ff938a"}},
+            {"name": "Light", "mode": "light", "colors": light, "surfaces": surfaces[0], "terminal": {"bright_red": "#a40e26"}, "highlight": code("#929292", "#5c5c5c")},
+            {"name": "Dark", "mode": "dark", "colors": dark, "surfaces": surfaces[1], "terminal": {"bright_red": "#ff938a"}, "highlight": code("#8f8f8f", "#737373")},
         ]
     })
 
@@ -32,6 +42,15 @@ class WebTheme(unittest.TestCase):
         self.assertIn("\t--color-tab-bar-segmented: light-dark(#f4f4f5, #ffffff0a);\n", css)
         self.assertIn("\t--color-surface-message: light-dark(#eeeeee, #111111);\n", css)
         self.assertIn("\t--color-terminal-bright-red: light-dark(#a40e26, #ff938a);\n", css)
+
+    def test_code_has_the_colors_of_the_editor_and_of_its_words(self):
+        css = web_theme.render(themes({}, {}), FIXED)
+        self.assertIn("\t--color-editor: light-dark(#929292, #8f8f8f);\n", css)
+        self.assertIn("\t--color-editor-line-number: light-dark(#929292, #8f8f8f);\n", css)
+        self.assertIn("\t--color-syntax-comment: light-dark(#5c5c5c, #737373);\n", css)
+        # A word that is only slanted has no color, and no marks of changes are drawn.
+        self.assertNotIn("emphasis", css)
+        self.assertNotIn("created", css)
 
     def test_no_color_of_tailwinds_own_is_left(self):
         css = web_theme.render(themes({"ring": "#a1a1a1"}, {"ring": "#737373"}), FIXED)
