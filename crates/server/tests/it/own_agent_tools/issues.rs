@@ -96,7 +96,7 @@ printf '%s\n' issue-fixture-token
             .chain(system_root()),
             Some(scratch.to_owned()),
         );
-        let matcher = Matcher::builder().build();
+        let matcher = Matcher::builder().build_lossy();
         own.source_control
             .enable_github(GitHub::new(Http::new(roots, matcher), credentials));
 

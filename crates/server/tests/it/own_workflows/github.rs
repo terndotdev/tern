@@ -127,7 +127,7 @@ pub(crate) async fn loopback_with(
     // Its own environment, in which no sign-in of this computer is.
     let credentials = [("GH_HOST", host.as_str()), ("GH_ENTERPRISE_TOKEN", TOKEN)];
     let credentials = credentials.map(|(name, value)| (name.into(), OsString::from(value)));
-    let http = Http::new(roots, Matcher::builder().build());
+    let http = Http::new(roots, Matcher::builder().build_lossy());
     Ok((host, GitHub::new(http, Credentials::new(credentials, None))))
 }
 

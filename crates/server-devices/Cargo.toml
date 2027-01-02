@@ -20,6 +20,7 @@ hyper-util.workspace = true
 percent-encoding = "2"
 regex = "1"
 ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 futures-util.workspace = true
 jiff.workspace = true
 serde.workspace = true

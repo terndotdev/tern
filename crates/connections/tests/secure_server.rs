@@ -170,10 +170,6 @@ impl Server {
     )> {
         let stream = self.accept().await?;
         let mut credential = String::new();
-        #[expect(
-            clippy::result_large_err,
-            reason = "tungstenite's handshake callback fixes the error type"
-        )]
         let read = |request: &Request, response: Response| {
             if let Some(value) = request.headers().get("authorization") {
                 credential = String::from_utf8_lossy(value.as_bytes()).into_owned();
