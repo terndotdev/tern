@@ -302,7 +302,7 @@ A dev-dependency may also use another feature's logic crate for its `testing` fa
 
 ### The window's old fields
 
-The same script keeps the window's state from growing outside `tern-state` while it moves there ([Window state](state.md#checks-and-migration)). `scripts/old-state.txt` names each field still to move, as `SettingsPage.chosen`: the two of `SettingsPage` that are state. `Workspace` and `PaneView` have none left, and get none. The check reads the three structs from their source, so a field behind a `cfg` counts on every system, and fails on:
+The same script keeps the window's state from growing outside `tern-state` while it moves there ([Window state](state.md#checks-and-migration)). `scripts/old-state.txt` names each field still to move. `Workspace`, `PaneView` and `SettingsPage` have none left, and get none. The check reads the three structs from their source, so a field behind a `cfg` counts on every system, and fails on:
 
 - a field the list does not name. What the window knows goes to `tern-state` at once, in the group of its lifetime, even when its feature has not moved;
 - a listed field that is gone. The change that moves a field deletes its line;
