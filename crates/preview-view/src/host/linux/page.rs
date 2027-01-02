@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui_kit::*;
+use gtk::graphene::Rect;
 use gtk::prelude::*;
 use tern_preview::host::{Detail, Frame, HostEvents, PICTURE, Still};
 use tern_preview::opening::Presses;
@@ -23,6 +24,27 @@ use super::zoom::Zoom;
 
 /// The longest side a page is drawn at.
 pub(crate) const MAX_SIZE: i32 = 4096;
+
+enum Capture {
+    Live,
+    Still,
+}
+
+impl Capture {
+    /// The area to render, in device pixels.
+    fn viewport(self, drawn: &Rect, width: f32, height: f32) -> Option<Rect> {
+        // After a resize WebKit can report the new page height while GTK
+        // still has the previous frame. Rendering it into a larger texture
+        // pads it with transparent pixels. A live view gets the next frame,
+        // but a still would keep that blank end until the reader hovered.
+        if matches!(self, Self::Still) && !drawn.contains_rect(&Rect::new(0., 0., width, height)) {
+            return None;
+        }
+        // Only the texture needs whole pixels. At a fractional scale the
+        // drawing can end partway through the last one.
+        Some(Rect::new(0., 0., width.ceil(), height.ceil()))
+    }
+}
 
 pub(super) struct Surface {
     pub view: webkit6::WebView,
@@ -181,7 +203,7 @@ impl Surface {
     }
 
     fn image(&self) -> Option<Arc<RenderImage>> {
-        let (bgra, width, height, _) = self.pixels()?;
+        let (bgra, width, height, _) = self.pixels(Capture::Live)?;
         let image = image::RgbaImage::from_raw(width, height, bgra)?;
         Some(Arc::new(RenderImage::new(vec![image::Frame::new(image)])))
     }
@@ -189,7 +211,16 @@ impl Surface {
     /// The pixels of `part` of the page, in points from its top left, as many
     /// as the page is drawn with.
     pub fn still(&self, part: Frame) -> Option<Still> {
-        let (bgra, width, height, scale) = self.pixels()?;
+        // WidgetPaintable can stretch its previous image to the requested
+        // size. In that case even the render node would have the new bounds.
+        let image = (
+            self.paintable.intrinsic_width(),
+            self.paintable.intrinsic_height(),
+        );
+        if image != self.size.get() || image != (self.view.width(), self.view.height()) {
+            return None;
+        }
+        let (bgra, width, height, scale) = self.pixels(Capture::Still)?;
         let side = |value: f32, most: u32| ((value * scale).round().max(0.) as u32).min(most);
         let (left, top) = (side(part.x, width), side(part.y, height));
         let right = side(part.x + part.width, width);
@@ -223,7 +254,7 @@ impl Surface {
 
     /// The page as drawn now: its blue, green, red and alpha bytes, its width
     /// and height in pixels, and how many pixels it has to a point.
-    fn pixels(&self) -> Option<(Vec<u8>, u32, u32, f32)> {
+    fn pixels(&self, capture: Capture) -> Option<(Vec<u8>, u32, u32, f32)> {
         if !self.visible() || !self.view.is_mapped() {
             return None;
         }
@@ -233,16 +264,13 @@ impl Surface {
             return None;
         }
         let scale = self.scale.get().min(MAX_SIZE as f32 / width.max(height));
-        let pixels =
-            gtk::graphene::Rect::new(0., 0., (width * scale).ceil(), (height * scale).ceil());
         let snapshot = gtk::Snapshot::new();
         snapshot.scale(scale, scale);
         self.paintable
             .snapshot(&snapshot, f64::from(width), f64::from(height));
-        let texture = self
-            .window
-            .renderer()?
-            .render_texture(&snapshot.to_node()?, Some(&pixels));
+        let node = snapshot.to_node()?;
+        let pixels = capture.viewport(&node.bounds(), width * scale, height * scale)?;
+        let texture = self.window.renderer()?.render_texture(&node, Some(&pixels));
         let mut downloader = gtk::gdk::TextureDownloader::new(&texture);
         downloader.set_format(gtk::gdk::MemoryFormat::B8g8r8a8);
         let (bytes, stride) = downloader.download_bytes();
@@ -477,5 +505,29 @@ impl Page {
                     .and_then(|surface| surface.menu.render()),
             )
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Capture, MAX_SIZE, Rect};
+
+    #[test]
+    fn a_still_waits_for_gtk_to_draw_the_new_height() {
+        // #1958: the page and widget were 2,504 pixels tall, but the
+        // conversation kept a picture blank below the initial 2,000.
+        for (before, after) in [(2_000., 2_504.), (300., 890.)] {
+            for scale in [1_f32, 2_f32] {
+                let scale = scale.min(MAX_SIZE as f32 / after);
+                let (width, height) = (601. * scale, after * scale);
+                let old = Rect::new(0., 0., width, before * scale);
+                assert!(Capture::Still.viewport(&old, width, height).is_none());
+                assert!(Capture::Live.viewport(&old, width, height).is_some());
+
+                let new = Rect::new(0., 0., width, height);
+                let area = Capture::Still.viewport(&new, width, height).unwrap();
+                assert_eq!((area.width(), area.height()), (width.ceil(), height.ceil()));
+            }
+        }
     }
 }
