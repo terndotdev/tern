@@ -11,7 +11,6 @@
 use std::time::Duration;
 
 use jiff::Timestamp;
-use tern_connections::local_server;
 use tern_connections::servers::ServerKey;
 use tern_core::Instant;
 use tern_core::command::continue_run;
@@ -36,8 +35,8 @@ pub struct AccountPrefs {
     pub own_server: String,
 }
 
+#[derive(Default)]
 pub(super) struct Switching {
-    prefs: AccountPrefs,
     /// The switch tern owes and the runs it left, by hand or by itself.
     auto: AutoSwitching,
     /// The account the user switched to while Claude turns ran, until those turns end on
@@ -74,23 +73,6 @@ fn instant(at: Timestamp, now: Instant, time: Timestamp) -> Instant {
 }
 
 impl Switching {
-    pub(super) fn new(prefs: AccountPrefs) -> Self {
-        Self {
-            prefs,
-            auto: AutoSwitching::default(),
-            running: None,
-            to_restore: Vec::new(),
-            look_again: None,
-            resume: None,
-            late: Vec::new(),
-            said_going_back: None,
-        }
-    }
-
-    pub(super) fn set(&mut self, prefs: AccountPrefs) {
-        self.prefs = prefs;
-    }
-
     pub(super) fn loaded(&mut self, list: &Accounts) {
         self.auto.loaded(list);
     }
@@ -147,7 +129,7 @@ impl State {
         let Some(key) = self.key_of(id).cloned() else {
             return;
         };
-        if !local_server::is_loopback(key.origin()) {
+        if !self.is_here(&key) {
             return;
         }
         let Some(server) = self.servers.get(&key) else {
@@ -218,7 +200,7 @@ impl State {
             }
             self.resume_runs(stopped.resume, true, out);
         }
-        if is_first_look && local_server::is_loopback(key.origin()) {
+        if is_first_look && self.is_here(&key) {
             self.window.claude_mut().switching.to_restore.push(key);
             self.restore_wait();
         }
@@ -229,8 +211,8 @@ impl State {
     fn limit_seen(&self, from: &ServerKey) -> Seen {
         let claude = self.window.claude();
         Seen {
-            automatic: claude.switching.prefs.rules.on,
-            local: local_server::is_loopback(from.origin()),
+            automatic: claude.rules().on,
+            local: self.is_here(from),
             busy: claude.step.is_some(),
             read: claude.list.is_some(),
         }
@@ -244,9 +226,10 @@ impl State {
         if claude.list.is_none() {
             return;
         }
+        let rules = claude.rules();
         let switching = &mut claude.switching;
         let servers = std::mem::take(&mut switching.to_restore);
-        if !switching.auto.waited() || !switching.prefs.rules.on {
+        if !switching.auto.waited() || !rules.on {
             return;
         }
         for key in servers {
@@ -268,6 +251,7 @@ impl State {
         let holding = self.claude_turns_holding();
         let claude = self.window.claude_mut();
         let unsettled = claude.step.is_some() || !claude.watched;
+        let rules = claude.rules();
         let switching = &mut claude.switching;
         if holding.is_none() {
             switching.running = None;
@@ -276,7 +260,7 @@ impl State {
             accounts: claude.list.as_ref(),
             active: claude.signed_in.as_deref(),
             unsettled,
-            rules: switching.prefs.rules,
+            rules,
             holding: holding.as_deref(),
             now: time,
         });
@@ -390,8 +374,10 @@ impl State {
 
     /// The runs on the servers here that a switch reaches.
     fn runs_reached(&self) -> Reached {
-        let homes = self.window.claude().homes();
         let mut reached = Reached::default();
+        let Some(homes) = self.window.claude().homes() else {
+            return reached;
+        };
         for (key, server) in self.local_servers() {
             if server.is_connected() {
                 let threads = &server.shell().threads;
@@ -405,7 +391,9 @@ impl State {
     /// After a switch by hand that is any the rows show so, else those that were seen to
     /// stop.
     fn resume_runs(&self, runs: Vec<Run>, by_hand: bool, out: &mut Out) {
-        let homes = self.window.claude().homes();
+        let Some(homes) = self.window.claude().homes() else {
+            return;
+        };
         for Run {
             server,
             thread,
@@ -482,12 +470,13 @@ impl State {
         server: &'a Server,
     ) -> Option<&'a ServerProvider> {
         let claude = self.window.claude();
-        if key.origin() != claude.switching.prefs.own_server {
+        let computer = claude.computer.as_ref()?;
+        if key.origin() != computer.accounts.own_server {
             return None;
         }
         let (id, list) = (claude.signed_in.as_deref()?, claude.list.as_ref()?);
         let provider = claude
-            .homes()
+            .homes()?
             .signed_in_provider(list, id, server.config()?)?;
         let limits = server.usage_reports().get(&provider.instance_id);
         limits

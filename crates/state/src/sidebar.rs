@@ -29,8 +29,6 @@ use super::{Out, Reply, Request, Server, ServerId, ServerStatus, State};
 
 mod shown;
 
-pub(super) use shown::is_on_this_computer;
-
 /// What the preferences keep of the sidebar's list.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SidebarPrefs {

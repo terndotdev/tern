@@ -7,7 +7,6 @@ use tern_core::{Answer, Asked, Ticket};
 use tern_git::stash::{self, Context, Done, Failure, Op, Stash};
 use tern_protocol::ids::ThreadId;
 
-use super::super::sidebar::is_on_this_computer;
 use super::super::{Effect, Out, Request, Slot, State};
 use super::GitEffect;
 
@@ -276,7 +275,7 @@ impl State {
     /// are here.
     pub fn is_on_this_computer(&self) -> bool {
         let server = self.servers.active_key();
-        server.is_some_and(is_on_this_computer)
+        server.is_some_and(|server| self.is_here(server))
     }
 
     /// Where a command on the stashes shown goes.

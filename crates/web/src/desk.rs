@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -20,15 +19,13 @@ use tern_protocol::ids::{CommandId, ThreadId};
 use tern_protocol::search::{SEARCH_THREADS, SearchThreadsInput, SearchThreadsResult};
 use tern_protocol::server::ConfigStreamEvent;
 use tern_protocol::shell::ShellStreamItem;
-use tern_providers::claude_auto_switch::Rules;
-use tern_providers::claude_homes::Homes;
 use tern_providers::model_options::RememberedOptions;
 use tern_sidebar::awaited::Origin;
 use tern_sidebar::menus::Change;
 use tern_sidebar::rows::List;
 use tern_state::{
-    AccountPrefs, Click, Input, Launch, Link, Out, PanelPrefs, Request, ServerId, SidebarChange,
-    SidebarPrefs, State,
+    Click, Input, Launch, Link, Out, PanelPrefs, Request, ServerId, SidebarChange, SidebarPrefs,
+    State,
 };
 
 use crate::wire::{Ask, Call, Card, Opening, Row, Shelf, Turn};
@@ -85,20 +82,7 @@ impl Desk {
             },
             auto_save: true,
             model_options: RememberedOptions::default(),
-            // A page has no home folder and switches no account.
-            claude_homes: Homes {
-                home: PathBuf::new(),
-                profiles: None,
-                default_home: None,
-                config_dir: None,
-            },
-            accounts: AccountPrefs {
-                rules: Rules {
-                    on: false,
-                    return_to_higher: false,
-                },
-                own_server: String::new(),
-            },
+            computer: None,
             muted: Mutes::default(),
             unseen: Badge::default(),
             sidebar: SidebarPrefs::default(),

@@ -49,16 +49,23 @@ pub struct Launch {
     pub auto_save: bool,
     /// The options the user last chose for each model.
     pub model_options: RememberedOptions,
-    /// Where Claude's homes are on this computer, without the one that the user set for
-    /// the default account.
-    pub claude_homes: Homes,
-    pub accounts: AccountPrefs,
+    /// `None` for a page in a browser, for which no server is on this computer, whatever
+    /// address it has.
+    pub computer: Option<Computer>,
     pub muted: Mutes,
     /// What has an alert that the user has not seen.
     pub unseen: Badge,
     pub sidebar: SidebarPrefs,
     /// Whether a device floats by itself where the user would not see it else.
     pub auto_float: bool,
+}
+
+/// What tern has on the computer that the window is on.
+#[derive(Debug, Clone)]
+pub struct Computer {
+    /// Where Claude's homes are, without the one that the user set for the default account.
+    pub claude_homes: Homes,
+    pub accounts: AccountPrefs,
 }
 
 #[cfg(test)]
@@ -76,6 +83,20 @@ impl Launch {
             },
             auto_save: true,
             model_options: RememberedOptions::default(),
+            computer: Some(Computer::plain()),
+            muted: Mutes::default(),
+            unseen: Badge::default(),
+            sidebar: SidebarPrefs::default(),
+            auto_float: true,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Computer {
+    /// One that switches no account by itself.
+    pub(super) fn plain() -> Self {
+        Self {
             // No test may come to the homes of whoever runs it.
             claude_homes: Homes {
                 home: "/nowhere".into(),
@@ -90,10 +111,6 @@ impl Launch {
                 },
                 own_server: "ws://127.0.0.1:3773".to_owned(),
             },
-            muted: Mutes::default(),
-            unseen: Badge::default(),
-            sidebar: SidebarPrefs::default(),
-            auto_float: true,
         }
     }
 }
@@ -201,8 +218,7 @@ impl ForWindow {
             panel,
             auto_save,
             model_options,
-            claude_homes,
-            accounts,
+            computer,
             muted,
             unseen,
             sidebar,
@@ -228,7 +244,7 @@ impl ForWindow {
             open_picker: None,
             notice: None,
             left_unsaved: None,
-            claude: ClaudeAccounts::new(claude_homes, accounts),
+            claude: ClaudeAccounts::new(computer),
             claude_install: None,
             held_messages: HeldMessages::default(),
             composers: Composers::none(),

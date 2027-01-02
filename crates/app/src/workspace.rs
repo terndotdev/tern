@@ -42,7 +42,7 @@ use tern_protocol::thread_links::{self, ThreadLink};
 use tern_providers::models::{self, ModelChoice, OptionValue};
 use tern_providers::usage_limits;
 use tern_providers_view::model_picker::ModelPicker;
-use tern_scheduled_view::host::{ScheduledState, ScheduledTasksShown};
+use tern_scheduled_view::host::ScheduledTasksShown;
 use tern_scheduled_view::step_bar;
 use tern_scheduled_view::workflows::text::t as workflows_text;
 use tern_sidebar::awaited::Origin;
@@ -56,7 +56,7 @@ use crate::pane_view::{CommandCatalog, GUTTER, PaneView, column_width, in_lane};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::state::{
-    self, AnswerAsk, Ask, DevicesChange, EditAsk, Failure, Input, Launch, Layer, Link, ListingKind,
+    self, AnswerAsk, Ask, DevicesChange, EditAsk, Failure, Input, Launch, Layer, ListingKind,
     OpeningFile, PageChange, Pane, PanelChange, Picker, PlaceId, ProjectMoved, Reply, SaveChange,
     SendAsk, ServerId, ServerStatus, SidebarChange, SidebarPrefs, State, SubagentChange, TalkAsk,
     TalkChange, TalkFailure, Target,
@@ -341,8 +341,10 @@ impl Workspace {
             panel: own_panel::prefs_of(&prefs::get(cx)),
             auto_save: prefs::auto_save(cx),
             model_options: prefs::get(cx).model_options,
-            claude_homes: accounts::homes_here(),
-            accounts: accounts::prefs_now(cx),
+            computer: Some(state::Computer {
+                claude_homes: accounts::homes_here(),
+                accounts: accounts::prefs_now(cx),
+            }),
             muted: mutes::all(cx),
             unseen: notify::all_unseen(cx),
             sidebar: sidebar::prefs_now(cx),

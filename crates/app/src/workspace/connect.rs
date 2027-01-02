@@ -61,9 +61,11 @@ mod tests {
     use gpui_kit::component::Root;
     use gpui_kit::{AppContext as _, TestAppContext, VisualTestContext};
 
+    use crate::state::Link;
+
     use super::{
-        Backend, ConnectionStatus, Event, Incoming, Link, ServerKey, Workspace, local_server,
-        prefs, saved, test_support,
+        Backend, ConnectionStatus, Event, Incoming, ServerKey, Workspace, local_server, prefs,
+        saved, test_support,
     };
 
     #[test]

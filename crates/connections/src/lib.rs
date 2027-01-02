@@ -18,6 +18,7 @@ pub mod node;
 pub mod node_lock;
 #[cfg(not(target_family = "wasm"))]
 pub mod pairing;
+pub mod pairing_link;
 pub mod project;
 #[cfg(not(target_family = "wasm"))]
 pub mod saved;

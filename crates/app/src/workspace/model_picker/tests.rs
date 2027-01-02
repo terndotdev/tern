@@ -1,6 +1,8 @@
+use crate::state::Link;
+
 use super::{
-    Backend, Command, Event, Input, Link, ModelChoice, ModelSelection, ServerKey, ThreadId,
-    Workspace, test_support,
+    Backend, Command, Event, Input, ModelChoice, ModelSelection, ServerKey, ThreadId, Workspace,
+    test_support,
 };
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{Context, TestAppContext, VisualTestContext};

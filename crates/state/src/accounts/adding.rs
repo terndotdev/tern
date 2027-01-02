@@ -106,7 +106,7 @@ impl State {
         let claude = self.window.claude();
         // Cancelled while the folder was made, or there is no server to sign in on.
         let opened = claude.adding.as_ref().and_then(|_| {
-            let profiles = claude.homes.profiles.as_deref();
+            let profiles = claude.computer.as_ref()?.claude_homes.profiles.as_deref();
             let path = claude_folders::profile_path(profiles, &folder).ok()?;
             Some((self.sign_in_terminal(&path, time)?, path))
         });

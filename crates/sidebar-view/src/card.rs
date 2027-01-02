@@ -6,17 +6,14 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use jiff::Timestamp;
-use tern_core::timestamps::{Ago, Elapsed};
 use tern_l10n::Locale;
 use tern_sidebar::badge::{self, Badge, SHADES};
 use tern_sidebar::row_layout::Item;
 use tern_sidebar::shown::{ShownThread, When};
 use tern_sidebar::status::Status;
 use tern_ui::look::{self, Lucide, Spinner};
-use tern_ui::text;
 
-use crate::hover_card::branch_label;
-use crate::text::Text;
+use crate::text::text;
 
 /// A line of a card, the room between lines, and the space around them, as
 /// upstream's thread rows: 8px above and below, lines 2px apart.
@@ -123,7 +120,7 @@ pub fn card(card: Card<'_>, cx: &App) -> Stateful<Div> {
         unseen,
     } = shown;
     let theme = cx.theme();
-    let locale = text::locale(cx);
+    let locale = tern_ui::text::locale(cx);
     let now = Timestamp::now();
     // Each item is on one line alone.
     let mut agent = Some(agent);
@@ -183,7 +180,7 @@ pub fn card(card: Card<'_>, cx: &App) -> Stateful<Div> {
                     div()
                         .min_w_0()
                         .truncate()
-                        .child(branch_label(branch.as_ref()?, cx)),
+                        .child(branch.as_ref()?.words(text(locale))),
                 )
                 .into_any_element(),
             Item::PullRequest => {
@@ -279,27 +276,6 @@ pub fn heading_row(
         }))
 }
 
-/// What the place of the time on a card says at `now`: the status, or how long ago the
-/// thread was active.
-fn says(when: When, now: Timestamp, t: &Text) -> String {
-    let says = match when {
-        When::Active(at) => return (t.ago)(at.map_or(Ago::Now, |at| Ago::between(at, now))),
-        When::Status(Status::Working(Some(since))) => {
-            let elapsed = (t.elapsed)(Elapsed::between(since, now));
-            return format!("{} {elapsed}", t.status_working);
-        }
-        When::Status(Status::Working(None)) => t.status_working,
-        When::Status(Status::SettingUp) => t.status_setting_up,
-        When::Status(Status::Waiting) => t.status_waiting,
-        When::Status(Status::Approval) => t.status_approval,
-        When::Status(Status::Input) => t.status_input,
-        When::Status(Status::Limited) => t.status_limited,
-        When::Status(Status::Failed) => t.status_failed,
-        When::Status(Status::Done) => t.status_done,
-    };
-    says.to_owned()
-}
-
 /// The place of the time on a card, with what a status has before its words.
 fn time_chip(when: When, now: Timestamp, locale: Locale, cx: &App) -> AnyElement {
     let theme = cx.theme();
@@ -325,30 +301,10 @@ fn time_chip(when: When, now: Timestamp, locale: Locale, cx: &App) -> AnyElement
         .text_xs()
         .text_color(color)
         .children(icon)
-        .child(says(when, now, crate::text::text(locale)))
+        .child(when.words(now, text(locale)))
         .into_any_element()
 }
 
 fn dot(color: Hsla) -> impl IntoElement {
     div().flex_none().size_2().rounded_full().bg(color)
-}
-
-#[cfg(test)]
-mod tests {
-    use tern_l10n::Locale;
-
-    use super::{Status, When, says};
-
-    #[test]
-    fn a_card_that_stays_the_same_says_another_time_as_that_passes() {
-        let t = crate::text::text(Locale::English);
-        let at = |time: &str| format!("2026-12-01T12:{time}Z").parse().unwrap();
-        let active = When::Active(Some(at("00:00")));
-        assert_eq!(says(active, at("05:00"), t), "5m");
-        assert_eq!(says(active, at("06:00"), t), "6m");
-        let working = When::Status(Status::Working(Some(at("00:00"))));
-        assert_ne!(says(working, at("00:05"), t), says(working, at("00:06"), t));
-        let done = When::Status(Status::Done);
-        assert_eq!(says(done, at("05:00"), t), t.status_done);
-    }
 }
