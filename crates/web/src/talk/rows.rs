@@ -15,7 +15,7 @@ use tern_protocol::ids::TurnItemId;
 use tern_protocol::thread::{ApprovalDecision, ApprovalOption, RuntimeRequestKind};
 use tern_state::ShownTalk;
 
-use crate::wire::{Choice, Icon, Picture, Queued, StepLine, TalkRow};
+use crate::wire::{Choice, Decision, Icon, Picture, Queued, StepLine, TalkRow};
 
 use super::{OffsetAt, steps};
 
@@ -211,9 +211,15 @@ impl Source<'_> {
 
 /// `None` for a decision that only a newer server knows, which could not be sent.
 fn choice(option: &ApprovalOption) -> Option<Choice> {
-    let decision = serde_json::to_value(option.decision).ok()?;
     Some(Choice {
-        decision: decision.as_str()?.to_owned(),
+        decision: match option.decision {
+            ApprovalDecision::Accept => Decision::Accept,
+            ApprovalDecision::AcceptForSession => Decision::AcceptForSession,
+            ApprovalDecision::AcceptAlways => Decision::AcceptAlways,
+            ApprovalDecision::Decline => Decision::Decline,
+            ApprovalDecision::Cancel => Decision::Cancel,
+            ApprovalDecision::Unknown => return None,
+        },
         label: option.label.clone(),
         warning: option.warning.clone(),
     })

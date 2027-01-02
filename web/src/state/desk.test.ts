@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import type { Carries } from "./desk";
+import type { Answer, Carries } from "./desk";
 import type {
 	wire$Ask as Ask,
 	wire$Call as Call,
@@ -19,6 +19,8 @@ const nothing: Turn = {
 	cards: [],
 	talk: null,
 	said: null,
+	composer: null,
+	typed: null,
 	calls: [],
 	pages: [],
 	streams: [],
@@ -112,6 +114,7 @@ vi.mock("./pkg/tern_web.js", () => {
 			return this.input("shell", turnOf({ kind: "shell" }));
 		}
 		answer = () => this.input("answer", {});
+		failed = () => this.input("failed", {});
 		streamed = (_: number, item: string) =>
 			this.input("streamed", {
 				talk: { ...loading, blank: null },
@@ -150,13 +153,13 @@ beforeEach(() => {
 });
 
 it("takes nothing once it is closed, as an answer that comes late", async () => {
-	const answers: ((said?: unknown) => void)[] = [];
+	const answers: ((answer: Answer) => void)[] = [];
 	const page = await desk({ call: (_, answer) => answers.push(answer) });
 	page.ask({ kind: "search", query: "a", composing: false });
-	answers[0]({ matches: [] });
+	answers[0]({ said: { matches: [] } });
 	expect(told).toEqual([["search", "answer"]]);
 	page.close();
-	answers[0]();
+	answers[0]({ failure: { kind: "lost" } });
 	page.ask({ kind: "connected" });
 	expect(told[0]).toHaveLength(2);
 });
@@ -172,7 +175,7 @@ it("skips what it cannot read and goes on", async () => {
 /** One that shows a thread and a search, whose state breaks as it wakes. */
 async function atWork(carries: Partial<Carries> = {}) {
 	const page = await desk(carries);
-	page.ask({ kind: "signedIn" });
+	page.ask({ kind: "signedIn", operates: true });
 	page.ask({ kind: "connected" });
 	page.ask({ kind: "search", query: "a", composing: false });
 	page.shell(item("all"));
@@ -181,7 +184,7 @@ async function atWork(carries: Partial<Carries> = {}) {
 
 it("puts another state in the place of one that broke, and shows all as before meanwhile", async () => {
 	const again = vi.fn();
-	const answers: ((said?: unknown) => void)[] = [];
+	const answers: ((answer: Answer) => void)[] = [];
 	const page = await atWork({
 		again,
 		call: (_, answer) => answers.push(answer),
@@ -194,6 +197,7 @@ it("puts another state in the place of one that broke, and shows all as before m
 		"active",
 		"signedIn",
 		"go",
+		"typed",
 		"search",
 		"sight",
 		"connected",
@@ -201,7 +205,7 @@ it("puts another state in the place of one that broke, and shows all as before m
 	expect(again).toHaveBeenCalledOnce();
 	expect(page.view()).toEqual(before);
 	// What the first had asked for is not the second's.
-	answers[0]({ matches: [] });
+	answers[0]({ said: { matches: [] } });
 	expect(told[1]).not.toContain("answer");
 
 	page.shell(item("all"));
@@ -277,7 +281,7 @@ async function onThread(stop = vi.fn()) {
 		stream: (_, item, end) => streams.push({ item, end }),
 		stop,
 	});
-	page.ask({ kind: "signedIn" });
+	page.ask({ kind: "signedIn", operates: true });
 	page.ask({ kind: "go", thread: "a" });
 	return { page, streams, stop };
 }

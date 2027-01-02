@@ -10757,6 +10757,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tern-command-output",
+ "tern-composer",
  "tern-connections",
  "tern-conversation",
  "tern-core",

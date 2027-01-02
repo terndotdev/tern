@@ -72,16 +72,27 @@ impl Desk {
         write(&self.0.config(read(event)?, clock(now, time)?))
     }
 
-    /// Takes what the server said to the `wire::Call` with this number, as JSON, or nothing
-    /// where it did not take it. Gives a `Turn`.
+    /// Takes what the server said to the `wire::Call` with this number, as JSON, and gives a
+    /// `Turn`.
     pub fn answer(
         &mut self,
         number: u32,
-        said: Option<String>,
+        said: &str,
         now: f64,
         time: f64,
     ) -> Result<String, JsError> {
-        write(&self.0.answer(number, said.as_deref(), clock(now, time)?))
+        write(&self.0.answer(number, said, clock(now, time)?))
+    }
+
+    /// Takes the `wire::Failure` of that call, and gives a `Turn`.
+    pub fn failed(
+        &mut self,
+        number: u32,
+        failure: &str,
+        now: f64,
+        time: f64,
+    ) -> Result<String, JsError> {
+        write(&self.0.failed(number, read(failure)?, clock(now, time)?))
     }
 
     /// Takes an item of the stream with this number, one of `Turn::streams`, and gives a `Turn`.

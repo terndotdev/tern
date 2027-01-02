@@ -3,13 +3,16 @@ use serde_json::json;
 use tern_core::testing::thread;
 
 use super::*;
-use crate::wire::{Blank, Detail, Older, TalkRow, TalkSplice};
+use crate::wire::{Blank, Decision, Detail, Older, TalkRow, TalkSplice};
 
 /// A page on the thread `t` of a server, with the rows as the page holds them.
 struct Page {
     desk: Desk,
     rows: Vec<TalkRow>,
     talk: Option<crate::wire::Talk>,
+    composer: Option<Composer>,
+    /// What the text field of the page has.
+    field: String,
     now: Duration,
 }
 
@@ -26,9 +29,11 @@ impl Page {
             desk: Desk::new(opening, |_| tz::offset(9), Clock { now, time }),
             rows: Vec::new(),
             talk: None,
+            composer: None,
+            field: String::new(),
             now,
         };
-        page.ask(Ask::SignedIn);
+        page.ask(Ask::SignedIn { operates: true });
         page
     }
 
@@ -84,10 +89,28 @@ impl Page {
         self.show(turn.unwrap())
     }
 
-    fn answer(&mut self, number: u32, said: Option<Value>) -> Turn {
-        let said = said.map(|said| said.to_string());
-        let turn = self.desk.answer(number, said.as_deref(), self.clock());
+    fn answer(&mut self, number: u32, said: Value) -> Turn {
+        let turn = self.desk.answer(number, &said.to_string(), self.clock());
         self.show(turn)
+    }
+
+    fn fail(&mut self, number: u32, failure: Failure) -> Turn {
+        let turn = self.desk.failed(number, failure, self.clock());
+        self.show(turn)
+    }
+
+    /// The user types this.
+    fn types(&mut self, text: &str) -> Turn {
+        self.field = text.to_owned();
+        self.ask(Ask::Typed {
+            text: text.to_owned(),
+            composing: false,
+        })
+    }
+
+    /// The one command that the page is to send, by its number.
+    fn sends(&mut self, ask: Ask) -> (u32, Value) {
+        command(&self.ask(ask))
     }
 
     fn show(&mut self, turn: Turn) -> Turn {
@@ -101,6 +124,12 @@ impl Page {
         }
         if let Some(talk) = &turn.talk {
             self.talk = Some(talk.clone());
+        }
+        if let Some(composer) = &turn.composer {
+            self.composer = Some(composer.clone());
+        }
+        if let Some(typed) = &turn.typed {
+            self.field.clone_from(typed);
         }
         turn
     }
@@ -126,6 +155,17 @@ impl Page {
         });
         &steps.next().unwrap()[0]
     }
+}
+
+/// The one command that `turn` has the page send, by its number.
+fn command(turn: &Turn) -> (u32, Value) {
+    let mut calls = turn
+        .calls
+        .iter()
+        .filter(|call| call.method == DISPATCH_COMMAND);
+    let call = calls.next().unwrap();
+    assert!(calls.next().is_none(), "{:?}", turn.calls);
+    (call.number, call.input.clone())
 }
 
 /// The number of the one stream of this `method` that `turn` has the page follow.
@@ -235,14 +275,14 @@ fn earlier_rows_come_before_those_there_are_and_can_be_asked_for_again() {
     let wanted = (turn.pages[0].thread.as_str(), turn.pages[0].cursor.as_str());
     assert_eq!(wanted, ("t", "before"));
     assert!(page.ask(Ask::Older).pages.is_empty(), "one is on its way");
-    page.answer(turn.pages[0].number, None);
+    page.fail(turn.pages[0].number, Failure::Lost);
     assert_eq!(page.talk().older, Older::Failed);
 
     let turn = page.ask(Ask::Older);
     let earlier = json!({
         "items": [answer(1, "One.")], "nextCursor": null, "hasMoreHistory": false,
     });
-    page.answer(turn.pages[0].number, Some(earlier));
+    page.answer(turn.pages[0].number, earlier);
     assert_eq!(page.texts(), ["One.", "Two."]);
     assert_eq!(page.talk().older, Older::Nothing);
 }
@@ -269,7 +309,7 @@ fn a_step_shows_what_it_lacked_once_the_server_sent_it() {
     let shown = |page: &Page| page.step().open.clone().unwrap();
     assert!(matches!(shown(&page)[1], Detail::Note { .. }));
     let whole = command("3 passed".into())["item"].take();
-    page.answer(call.number, Some(json!({ "item": whole })));
+    page.answer(call.number, json!({ "item": whole }));
     let code = |text: &str| Detail::Code { text: text.into() };
     assert_eq!(shown(&page), [code("$ cargo test"), code("3 passed")]);
 
@@ -318,8 +358,8 @@ fn an_approval_gives_its_choices_while_the_agent_can_hear_one() {
         else {
             panic!("{:?}", page.rows);
         };
-        let decisions: Vec<_> = choices.iter().map(|choice| &*choice.decision).collect();
-        assert_eq!(decisions, ["decline", "accept"]);
+        let decisions: Vec<_> = choices.iter().map(|choice| choice.decision).collect();
+        assert_eq!(decisions, [Decision::Decline, Decision::Accept]);
         assert_eq!((more.len(), *can), (2, open), "{kind}");
     }
 }
@@ -339,4 +379,186 @@ fn an_answer_that_closes_its_response_says_when_by_the_clocks_of_the_page() {
     });
     let times: Vec<_> = times.collect();
     assert_eq!(times, [None, Some("2:04 PM")]);
+}
+
+/// A page on a thread that says one thing and is ready for a reply.
+fn ready() -> (Page, u32) {
+    let (mut page, stream) = Page::on_thread();
+    let clock = page.clock();
+    let turn = page.desk.shell(ShellStreamItem::Synchronized, clock);
+    page.show(turn);
+    page.send(stream, snapshot(vec![answer(0, "One.")], None));
+    page.send(stream, json!({ "kind": "synchronized" }));
+    assert_eq!(page.composer.as_ref().unwrap().blocked, None);
+    (page, stream)
+}
+
+fn taken() -> Value {
+    json!({ "sequence": 5 })
+}
+
+#[test]
+fn a_reply_shows_at_once_and_is_the_servers_once_that_has_it() {
+    let (mut page, stream) = ready();
+    page.types("Go on");
+    let (number, sent) = page.sends(Ask::Reply);
+    assert_eq!(
+        (&sent["type"], &sent["text"]),
+        (&json!("message.dispatch"), &json!("Go on"))
+    );
+    assert_eq!(page.field, "");
+    assert_eq!(page.texts(), ["One.", "Go on"]);
+    assert!(matches!(page.rows.last(), Some(TalkRow::Working { .. })));
+    assert!(page.ask(Ask::Reply).calls.is_empty(), "nothing is typed");
+
+    page.answer(number, taken());
+    let content = json!({
+        "type": "user_message", "messageId": sent["messageId"], "inputIntent": "turn_start",
+        "text": "Go on",
+    });
+    let items = vec![answer(0, "One."), item(1, "theirs", content)];
+    page.send(stream, snapshot(items, None));
+    assert_eq!(page.texts(), ["One.", "Go on"]);
+}
+
+#[test]
+fn what_the_server_refused_is_back_under_what_was_typed_since() {
+    let (mut page, _) = ready();
+    page.types("Go on");
+    let (number, _) = page.sends(Ask::Reply);
+    page.types("And then");
+    let reason = "It is full.".to_owned();
+    page.fail(number, Failure::Refused { reason });
+    assert_eq!(page.field, "And then\n\nGo on");
+    assert_eq!(page.texts(), ["One."]);
+    let failed = page.composer.clone().unwrap().failed.unwrap();
+    assert!(failed.contains("It is full."), "{failed}");
+    page.sends(Ask::Reply);
+    assert_eq!(page.composer.as_ref().unwrap().failed, None);
+}
+
+#[test]
+fn what_came_back_waits_while_an_input_method_composes() {
+    let (mut page, _) = ready();
+    page.types("Go on");
+    let (number, _) = page.sends(Ask::Reply);
+    let typed = |composing| Ask::Typed {
+        text: "하".into(),
+        composing,
+    };
+    page.ask(typed(true));
+    let reason = String::from("No.");
+    assert_eq!(page.fail(number, Failure::Refused { reason }).typed, None);
+    page.ask(typed(false));
+    assert_eq!(page.field, "하\n\nGo on");
+}
+
+#[test]
+fn a_command_goes_again_as_the_same_one_where_nobody_knows_its_end() {
+    let (mut page, _) = ready();
+    page.types("Go on");
+    let (number, sent) = page.sends(Ask::Reply);
+    page.ask(Ask::Disconnected {
+        reason: "offline".into(),
+    });
+    assert!(page.fail(number, Failure::Lost).calls.is_empty());
+    assert_eq!(page.texts(), ["One.", "Go on"]);
+    let (again, same) = command(&page.ask(Ask::Connected));
+    assert_eq!(same, sent);
+    assert_ne!(again, number);
+    page.answer(again, taken());
+    assert!(page.ask(Ask::Connected).calls.is_empty());
+}
+
+#[test]
+fn each_thread_keeps_what_was_typed_to_it_until_the_user_signs_out() {
+    let (mut page, _) = ready();
+    let go = |thread: &str| Ask::Go {
+        thread: Some(thread.into()),
+    };
+    page.types("To t");
+    page.ask(go("u"));
+    assert_eq!(page.field, "");
+    page.types("To u");
+    page.ask(go("t"));
+    assert_eq!(page.field, "To t");
+    page.ask(go("u"));
+    assert_eq!(page.field, "To u");
+
+    page.ask(Ask::SignedOut);
+    assert_eq!(page.field, "");
+    page.ask(Ask::SignedIn { operates: true });
+    page.ask(go("t"));
+    assert_eq!(page.field, "");
+}
+
+#[test]
+fn nothing_goes_where_the_thread_cannot_take_it() {
+    let (mut page, stream) = ready();
+    let blocked = |page: &Page| page.composer.as_ref().unwrap().blocked;
+    page.types("/side why");
+    assert_eq!(blocked(&page), Some(Blocked::SideChat));
+    page.types("Go on");
+    assert_eq!(blocked(&page), None);
+
+    let mut away = snapshot(vec![answer(0, "One.")], None);
+    away["projection"]["thread"]["archivedAt"] = "1970-01-01T00:00:00Z".into();
+    page.send(stream, away);
+    assert_eq!(blocked(&page), Some(Blocked::PutAway));
+    page.ask(Ask::Disconnected {
+        reason: "offline".into(),
+    });
+    assert_eq!(blocked(&page), Some(Blocked::NotConnected));
+    assert!(page.ask(Ask::Reply).calls.is_empty());
+    assert_eq!(page.field, "Go on");
+}
+
+#[test]
+fn a_session_that_may_only_read_says_so_and_sends_nothing() {
+    let (mut page, _) = ready();
+    page.types("Go on");
+    let (number, _) = page.sends(Ask::Reply);
+    page.fail(number, Failure::Forbidden);
+    let composer = page.composer.clone().unwrap();
+    assert_eq!(
+        (composer.blocked, composer.failed),
+        (Some(Blocked::ReadOnly), None)
+    );
+    assert_eq!(page.field, "Go on");
+    assert!(page.ask(Ask::Reply).calls.is_empty());
+}
+
+#[test]
+fn an_approval_is_answered_once_and_a_reply_declines_it_first() {
+    let (mut page, stream) = ready();
+    let mut asks = snapshot(vec![answer(0, "One.")], None);
+    asks["projection"]["runtimeRequests"] = json!([{
+        "id": "ask", "kind": "command", "status": "pending",
+        "responseCapability": { "type": "live" },
+    }]);
+    page.send(stream, asks);
+    let respond = || Ask::Respond {
+        request: "ask".into(),
+        decision: Decision::Accept,
+    };
+    let can = |page: &Page| match page.rows.last() {
+        Some(TalkRow::Approval { open, .. }) => *open,
+        row => panic!("{row:?}"),
+    };
+    let (number, sent) = page.sends(respond());
+    assert_eq!(
+        (&sent["requestId"], &sent["decision"]),
+        (&json!("ask"), &json!("accept"))
+    );
+    assert!(!can(&page) && page.ask(respond()).calls.is_empty());
+    let reason = "Gone.".to_owned();
+    page.fail(number, Failure::Refused { reason });
+    assert!(can(&page) && page.composer.as_ref().unwrap().failed.is_some());
+
+    assert!(page.composer.as_ref().unwrap().declines.is_some());
+    page.types("Do it another way");
+    let (declines, first) = page.sends(Ask::Reply);
+    assert_eq!(first["decision"], "decline");
+    let (_, then) = command(&page.answer(declines, taken()));
+    assert_eq!(then["text"], "Do it another way");
 }
