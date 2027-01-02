@@ -79,7 +79,7 @@ pub struct Composer {
 impl Area {
     /// How far down a player from `x` and `width` wide can reach: to the
     /// composer's top when it is above the composer, else to the bottom.
-    fn floor(&self, x: f32, width: f32) -> f32 {
+    pub(crate) fn floor(&self, x: f32, width: f32) -> f32 {
         match self.composer {
             Some(composer) if x < composer.right && x + width > composer.left => composer.top,
             _ => self.height,
@@ -97,7 +97,7 @@ pub struct Frame {
 }
 
 impl Frame {
-    fn at(position: Point, size: Size) -> Self {
+    pub(crate) fn at(position: Point, size: Size) -> Self {
         Self {
             x: position.x,
             y: position.y,
@@ -111,6 +111,18 @@ impl Frame {
             width: self.width,
             height: self.height,
         }
+    }
+
+    pub fn right(&self) -> f32 {
+        self.x + self.width
+    }
+
+    pub fn bottom(&self) -> f32 {
+        self.y + self.height
+    }
+
+    pub fn contains(&self, at: Point) -> bool {
+        (self.x..self.right()).contains(&at.x) && (self.y..self.bottom()).contains(&at.y)
     }
 }
 
@@ -460,8 +472,7 @@ pub fn drag(start: Frame, delta: Point, area: Area) -> Point {
 pub fn resize(start: Frame, edge: Edge, delta: Point, aspect: f32, area: Area) -> Frame {
     let aspect = sane(aspect);
     let (left, right, top, bottom) = (edge.left(), edge.right(), edge.top(), edge.bottom());
-    let far_right = start.x + start.width;
-    let far_bottom = start.y + start.height;
+    let (far_right, far_bottom) = (start.right(), start.bottom());
     let floor = area.floor(start.x, start.width);
     let room = Size {
         width: if left {
@@ -508,14 +519,20 @@ pub fn resize(start: Frame, edge: Edge, delta: Point, aspect: f32, area: Area) -
     };
     // A player already under the minimum, in a small area, may stay so.
     let size = fit_width(wanted, aspect, room, start.width.min(min_width(aspect)));
+    resized_to(start, edge, size, area)
+}
+
+/// The frame of a player at `start` that a resize from `edge` leaves `size` big.
+/// The edges across from that one stay put.
+pub(crate) fn resized_to(start: Frame, edge: Edge, size: Size, area: Area) -> Frame {
     let position = Point {
-        x: if left {
-            far_right - size.width
+        x: if edge.left() {
+            start.right() - size.width
         } else {
             start.x
         },
-        y: if top {
-            far_bottom - size.height
+        y: if edge.top() {
+            start.bottom() - size.height
         } else {
             start.y
         },
@@ -690,7 +707,7 @@ pub fn floats_on_close(auto_show: bool, live: bool) -> bool {
 }
 
 /// An aspect a picture can have: one for a source that reported none yet.
-fn sane(aspect: f32) -> f32 {
+pub(crate) fn sane(aspect: f32) -> f32 {
     if aspect.is_finite() && aspect > 0. {
         aspect
     } else {

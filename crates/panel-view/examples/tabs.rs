@@ -166,6 +166,7 @@ impl Example {
             }
             PanelTab::Tool(ToolTab::Changes) => ("Changes".to_owned(), false, None),
             PanelTab::Device { .. } => ("iPhone 17".to_owned(), false, None),
+            PanelTab::DeviceTools => ("iPhone 17".to_owned(), false, None),
             PanelTab::Tool(tool) => (label(Surface::Tool(*tool), cx).to_owned(), false, None),
             PanelTab::MacApp => (label(Surface::MacApp, cx).to_owned(), false, None),
             PanelTab::SideChat(_) => ("Side chat".to_owned(), false, None),

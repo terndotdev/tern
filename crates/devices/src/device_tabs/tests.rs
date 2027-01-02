@@ -175,3 +175,33 @@ fn an_emulator_the_user_wants_in_the_panel_is_known_with_another_id() {
     assert!(known.is_wanted(&key("emulator-5556")));
     assert!(!known.is_wanted(&key("emulator-5554")));
 }
+
+#[test]
+fn the_tools_have_one_tab_for_the_device_asked_about_last() {
+    let (mut known, mut tabs) = (DeviceTabs::default(), panel(&[file()]));
+    let layout = ToolLayout::default();
+    let running = |id| state(DevicePlatform::Android, &[(id, "Pixel")], &[id]);
+    let on = running("emulator-5554");
+    let phone = Known::of(&key("emulator-5554"), &thread(), &on);
+    known.show_tools(Known::of(&key("other"), &thread(), &on), &mut tabs, &layout);
+    known.show_tools(phone, &mut tabs, &layout);
+    assert_eq!(tabs.tabs(), [file(), TOOLS]);
+    assert_eq!(known.tools(&tabs), Some(&key("emulator-5554")));
+
+    // An emulator that is back with another id has its tab still.
+    known.know_again(&thread(), &running("emulator-5556"));
+    let floats = |device: &DeviceKey| *device == key("emulator-5556");
+    known.follow_tools(&mut tabs, floats);
+    assert_eq!(known.tools(&tabs), Some(&key("emulator-5556")));
+    known.follow_tools(&mut tabs, |_| false);
+    assert_eq!((tabs.tabs(), known.tools(&tabs)), (&[file()][..], None));
+
+    // One that the user closed by itself is about no device any more.
+    known.show_tools(
+        Known::of(&key("emulator-5556"), &thread(), &on),
+        &mut tabs,
+        &layout,
+    );
+    tabs.close(&TOOLS);
+    assert_eq!(known.tools(&tabs), None);
+}

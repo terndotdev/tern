@@ -334,7 +334,7 @@ static FOCUS: LazyLock<Result<Regex, regex::Error>> =
     LazyLock::new(|| Regex::new(r"m(?:CurrentFocus|FocusedApp)=\w+\{[^ ]+ u\d+ ([^/ ]+)/"));
 
 pub(crate) async fn read_detail(commands: &dyn HubCommands, serial: &str) -> Detail {
-    let (night, font, animator, wifi, focused) = tokio::join!(
+    let (night, font, animator, wifi, window, facing) = tokio::join!(
         shell(commands, serial, &["cmd", "uimode", "night"], "appearance"),
         shell(
             commands,
@@ -355,6 +355,7 @@ pub(crate) async fn read_detail(commands: &dyn HubCommands, serial: &str) -> Det
             "network"
         ),
         shell(commands, serial, &["dumpsys", "window"], "foreground app"),
+        facing(commands, serial),
     );
     let mut settings = Map::new();
     if let Ok(night) = night {
@@ -393,7 +394,10 @@ pub(crate) async fn read_detail(commands: &dyn HubCommands, serial: &str) -> Det
     {
         settings.insert("networkEnabled".into(), json!(wifi == "1"));
     }
-    let foreground_app = focused
+    if let Some(facing) = facing {
+        settings.insert("orientation".into(), json!(facing));
+    }
+    let foreground_app = window
         .ok()
         .and_then(|focus| {
             FOCUS
@@ -529,26 +533,81 @@ pub(crate) async fn action(
     Ok(())
 }
 
-async fn orientation(commands: &dyn HubCommands, serial: &str, value: &str) -> HostResult<()> {
+/// The ways a device can face, each a quarter on from the one before, as a phone counts
+/// them. Android numbers them from the side its screen is built upright on, which for a
+/// tablet can be the long one.
+const ORIENTATIONS: [&str; 4] = [
+    "portrait",
+    "landscape_left",
+    "portrait_upside_down",
+    "landscape_right",
+];
+/// Where gravity pulls on an emulator turned to each of them, along its x, y and z.
+const GRAVITY: [&str; 4] = ["0:9.81:0", "9.81:0:0", "0:-9.81:0", "-9.81:0:0"];
+
+/// Whether the device's screen is built wider than it is tall.
+async fn built_wide(commands: &dyn HubCommands, serial: &str) -> bool {
     static SIZE: LazyLock<Result<Regex, regex::Error>> =
         LazyLock::new(|| Regex::new(r"size: (\d+)x(\d+)"));
     let size = shell(commands, serial, &["wm", "size"], "orientation")
         .await
         .unwrap_or_default();
-    let landscape = SIZE
-        .as_ref()
+    SIZE.as_ref()
         .ok()
         .and_then(|pattern| pattern.captures_iter(&size).last())
         .is_some_and(|size| {
             size[1].parse::<u32>().unwrap_or(0) > size[2].parse::<u32>().unwrap_or(0)
-        });
-    let index = match value {
-        "landscape_left" => 1,
-        "portrait_upside_down" => 2,
-        "landscape_right" => 3,
-        _ => 0,
+        })
+}
+
+/// Which way the device faces, which its screen need not follow: an app can keep to one way,
+/// and a phone's stays sideways as it goes on upside down. An emulator faces as gravity pulls
+/// on it. A device on a cable says it only while it is held one way, as tern holds it once it
+/// turned it.
+async fn facing(commands: &dyn HubCommands, serial: &str) -> Option<&'static str> {
+    let wide = built_wide(commands, serial);
+    let quarter = async {
+        if serial.starts_with("emulator-") {
+            let read = ["emu", "sensor", "get", "acceleration"];
+            pulled(&adb(commands, serial, &read, "orientation").await.ok()?)
+        } else {
+            let read = ["cmd", "window", "user-rotation"];
+            let held = shell(commands, serial, &read, "orientation").await.ok()?;
+            held.strip_prefix("lock ")?.trim().parse().ok()
+        }
     };
-    let index = if landscape { (index + 3) % 4 } else { index };
+    let (wide, quarter) = tokio::join!(wide, quarter);
+    let quarter: usize = quarter?;
+    ORIENTATIONS
+        .get(if wide { (quarter + 1) % 4 } else { quarter })
+        .filter(|_| quarter < ORIENTATIONS.len())
+        .copied()
+}
+
+/// The quarter that gravity has an emulator turned to, from what its console says of it, such
+/// as `acceleration = 0:9.81:0`. `None` for one that lies flat.
+fn pulled(said: &str) -> Option<usize> {
+    let mut axes = said.lines().next()?.rsplit('=').next()?.trim().split(':');
+    let mut axis = || axes.next()?.trim().parse::<f64>().ok();
+    let (x, y, z) = (axis()?, axis()?, axis()?);
+    if z.abs() > x.abs().max(y.abs()) {
+        return None;
+    }
+    Some(match (y.abs() >= x.abs(), y >= 0., x >= 0.) {
+        (true, true, _) => 0,
+        (false, _, true) => 1,
+        (true, false, _) => 2,
+        (false, _, false) => 3,
+    })
+}
+
+async fn orientation(commands: &dyn HubCommands, serial: &str, value: &str) -> HostResult<()> {
+    let wide = built_wide(commands, serial).await;
+    let quarter = ORIENTATIONS
+        .iter()
+        .position(|orientation| *orientation == value)
+        .unwrap_or(0);
+    let quarter = if wide { (quarter + 3) % 4 } else { quarter };
     if serial.starts_with("emulator-") {
         shell(
             commands,
@@ -564,16 +623,15 @@ async fn orientation(commands: &dyn HubCommands, serial: &str, value: &str) -> H
             "orientation",
         )
         .await?;
-        let gravity = ["0:9.81:0", "9.81:0:0", "0:-9.81:0", "-9.81:0:0"][index];
         adb(
             commands,
             serial,
-            &["emu", "sensor", "set", "acceleration", gravity],
+            &["emu", "sensor", "set", "acceleration", GRAVITY[quarter]],
             "orientation",
         )
         .await?;
     } else {
-        let rotation = ["0", "1", "2", "3"][index];
+        let rotation = ["0", "1", "2", "3"][quarter];
         shell(
             commands,
             serial,

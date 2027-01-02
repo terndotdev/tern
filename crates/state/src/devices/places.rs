@@ -6,7 +6,7 @@ use tern_core::panel::PanelTab;
 use tern_core::panel::owners::Owner;
 use tern_devices::DeviceKey;
 use tern_devices::apart::CardAct;
-use tern_devices::device_tabs::{self, Known, LIST};
+use tern_devices::device_tabs::{self, Known, LIST, TOOLS};
 use tern_devices::mini_player::{self, Source};
 use tern_protocol::device::DeviceCloseInput;
 use tern_protocol::ids::ThreadId;
@@ -117,6 +117,38 @@ impl State {
             known.follow(tabs, &devices, opening, |device| {
                 users.opened(&thread.id, device)
             });
+            // After the devices, so that a panel with nothing else stays open for the one
+            // that comes back from the card.
+            known.follow_tools(tabs, |device| {
+                let source = Source::Device(device.clone());
+                screens.cards.floats(thread, &source)
+            });
+        }
+    }
+
+    /// Shows the tools of `device`, which is on the card, in their tab, or closes that where
+    /// it shows them.
+    fn toggle_tools(&mut self, thread: &ServerThread, device: DeviceKey) {
+        if self.shows_tools(&Source::Device(device.clone())) {
+            self.change_tab_here(TabChange::Close(TOOLS));
+            return;
+        }
+        let (known, _) = self.known_here(thread, &device);
+        self.let_go_of_kept(self.panel().slot());
+        let hidden = self.window.panel_prefs().hidden;
+        let panel = self.on_screen.panels_mut().shown_mut();
+        let (tabs, devices) = panel.tabs_and_devices();
+        devices.show_tools(known, tabs, &hidden);
+    }
+
+    /// What is known of `device` of `thread`, the one on screen, and whether it restarts on
+    /// the card, which says it then.
+    fn known_here(&self, thread: &ServerThread, device: &DeviceKey) -> (Known, bool) {
+        let source = Source::Device(device.clone());
+        let card = self.card().filter(|card| card.source == source);
+        match card.filter(|card| card.is_waiting()) {
+            Some(card) => (Known::restarting(device, card), true),
+            None => (Known::of(device, &thread.id, self.said_of_devices()), false),
         }
     }
 
@@ -170,13 +202,7 @@ impl State {
         let Some(thread) = self.thread_key() else {
             return;
         };
-        let source = Source::Device(device.clone());
-        let card = self.card().filter(|card| card.source == source);
-        let restarting = card.filter(|card| card.is_waiting());
-        let (known, restarts) = match restarting {
-            Some(card) => (Known::restarting(device, card), true),
-            None => (Known::of(device, &thread.id, self.said_of_devices()), false),
-        };
+        let (known, restarts) = self.known_here(&thread, device);
         let cards = &mut self.window.screens_mut().cards;
         cards.unfloat(device, |floated| *floated == thread);
         let slot = self.panel().slot();
@@ -208,6 +234,9 @@ impl State {
                 self.change_tab_here(TabChange::Open(PanelTab::MacApp));
             }
             (CardAct::ToggleWindow, source) => self.toggle_window(source),
+            (CardAct::ToggleTools, Source::Device(device)) => self.toggle_tools(thread, device),
+            // A mirrored window has no tools.
+            (CardAct::ToggleTools, Source::MacApp) => {}
             (CardAct::Close, Source::Device(device)) => self.close_device(&device, out),
             (CardAct::Close, Source::MacApp) => {
                 self.window.screens_mut().cards.close(thread);

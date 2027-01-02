@@ -342,6 +342,10 @@ pub struct DeviceSettings {
     pub color_filter: Option<DeviceColorFilter>,
     #[serde(default)]
     pub network_enabled: Option<bool>,
+    /// Which way an emulator faces, which an app that keeps to one way does not show. A
+    /// simulator's comes with its screen, and an older server says none.
+    #[serde(default)]
+    pub orientation: Option<DeviceOrientation>,
 }
 
 /// The app in front on a device, as its host reads it.
