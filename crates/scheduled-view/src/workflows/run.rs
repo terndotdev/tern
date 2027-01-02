@@ -16,13 +16,13 @@ use tern_ui::one_line::{one_line, one_line_of};
 use tern_ui::room::{in_room, in_room_settled};
 
 use super::inspector::{self, Item, Part};
+use super::link::Link;
 use super::list::try_again;
 use super::question::{aside, asks, cancel_button, pause_button};
 use super::rows::Place;
 use super::steps::Shown;
 use super::text::t;
 use super::{Leave, WorkflowsPage, activity, edits, flow, marks, names, open_pane, workflow_title};
-use crate::host;
 
 /// The widest that lines about what is open go.
 pub(super) const WIDTH: f32 = 720.;
@@ -110,7 +110,13 @@ impl WorkflowsPage {
             return div().into_any_element();
         };
         if let Some(detail) = open.detail().filter(|detail| has_steps(detail)) {
-            return self.render_flow(detail, &shown(open, detail, cx), room.size, window, cx);
+            return self.render_flow(
+                detail,
+                &shown(&self.app, open, detail, cx),
+                room.size,
+                window,
+                cx,
+            );
         }
         // None of another run's are left for the keys to go to.
         self.steps.draw(Vec::new(), Place::Flow, None, window, cx);
@@ -158,7 +164,7 @@ impl WorkflowsPage {
             (Part::Step, Some(detail)) => {
                 let steps = steps::steps(detail);
                 match steps.iter().find(|step| Some(step.name) == open.step()) {
-                    Some(step) => self.render_picked(step, &shown(open, detail, cx), cx),
+                    Some(step) => self.render_picked(step, &shown(&self.app, open, detail, cx), cx),
                     None => aside(t(cx).pick_step, cx).into_any_element(),
                 }
             }
@@ -342,14 +348,14 @@ impl WorkflowsPage {
 
 /// What the steps of the `open` run are drawn from, which the server sent in
 /// `detail`.
-fn shown<'a>(open: &'a OpenRun, detail: &'a WorkflowRunDetail, cx: &App) -> Shown<'a> {
+fn shown<'a>(app: &Link, open: &'a OpenRun, detail: &'a WorkflowRunDetail, cx: &App) -> Shown<'a> {
     Shown {
         run: &detail.run,
         plan: detail.plan.as_ref(),
         picked: open.step(),
         stale: open.is_stale(),
         now: Timestamp::now(),
-        models: host::task_choices(cx).models,
+        models: app.choices(cx).models.clone(),
     }
 }
 

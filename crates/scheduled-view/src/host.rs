@@ -1,24 +1,17 @@
 //! What the scheduled tasks section reads from the app and asks of it: the
 //! active server's tasks, the projects and models a task can use, and the
-//! threads its runs went to. The app sets [`ScheduledTasksShown`] as the
-//! tasks change and puts its functions in [`Host`].
+//! threads its runs went to. The app keeps it in a
+//! [`Content`](crate::content::Content).
 
-use gpui_kit::{App, Global, Window};
-use tern_backend::Backend;
-use tern_protocol::ids::{ProjectId, ThreadId};
-use tern_protocol::scheduled_task::ScheduledTask;
+use std::collections::HashMap;
+
+use tern_protocol::ids::{ProjectId, ScheduledTaskId, ThreadId};
 use tern_protocol::shell::ModelSelection;
-use tern_protocol::vcs::ListRefsResult;
 use tern_providers_interface::ModelChoice;
 pub use tern_scheduled::server::ScheduledState;
-use tern_scheduled::server::{self, ScheduledTaskCall};
-
-/// The active server's scheduled tasks, where the settings page and the
-/// conversation read them. `None` with no server.
-#[derive(Default)]
-pub struct ScheduledTasksShown(pub Option<ScheduledState>);
-
-impl Global for ScheduledTasksShown {}
+use tern_scheduled::server::ScheduledTaskCall;
+use tern_ui::Sends;
+use tokio::sync::oneshot;
 
 /// A project a task can run in.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,18 +23,20 @@ pub struct TaskProject {
 }
 
 /// What the task form offers on the active server.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TaskChoices {
     /// Whether the server is connected, so a change can reach it.
     pub connected: bool,
     pub projects: Vec<TaskProject>,
     /// The models of the providers that can run now.
     pub models: Vec<ModelChoice>,
+    /// The model that a new task starts with by its project, as a new thread there would.
+    pub defaults: HashMap<ProjectId, ModelSelection>,
 }
 
 /// Tells a server from the others tern follows, through every connection to
 /// it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ServerId {
     /// Where tern reaches it.
     pub address: String,
@@ -52,119 +47,49 @@ pub struct ServerId {
 impl ServerId {
     /// Whether both are one server. Another one can come to answer at the same
     /// address, which their own ids tell once both are known.
-    fn is(&self, other: &Self) -> bool {
+    pub(crate) fn is(&self, other: &Self) -> bool {
         let own = self.environment.as_ref().zip(other.environment.as_ref());
         self.address == other.address && own.is_none_or(|(one, other)| one == other)
     }
 }
 
-/// How the section reaches the active server and the threads, which the
-/// app puts in place.
-#[derive(Clone, Copy)]
-pub struct Host {
-    /// Which server is active, if there is one.
-    pub server: fn(&App) -> Option<ServerId>,
-    /// The active server's backend, if there is one.
-    pub backend: fn(&App) -> Option<Backend>,
-    /// The projects and models a task can use on the active server.
-    pub task_choices: fn(&App) -> TaskChoices,
-    /// The model a new task in a project starts with, as a new thread there
-    /// would.
-    pub default_task_model: fn(&ProjectId, &App) -> Option<ModelSelection>,
-    /// The selection that picks a model in place of the task's current one,
-    /// with the options the user last chose for it, as the model picker
-    /// brings them.
-    pub task_model: fn(&ModelChoice, Option<&ModelSelection>, &App) -> ModelSelection,
-    /// The thread a task's latest run went to, if it is listed.
-    pub latest_run_thread: fn(&ScheduledTask, &App) -> Option<ThreadId>,
-    /// Leaves the settings for a thread.
-    pub open_thread: fn(ThreadId, &mut Window, &mut App),
-    /// The branch a project's runs branch from, and whether its folder is
-    /// in a repository, from its branches.
-    pub default_base: fn(ListRefsResult) -> (Option<String>, bool),
+/// What the server on screen has for the tasks.
+#[derive(Debug, Clone, Default)]
+pub struct OfServer {
+    /// `None` without a server.
+    pub id: Option<ServerId>,
+    pub choices: TaskChoices,
+    /// The threads that the latest runs of the tasks went to, by the task, where they are
+    /// listed.
+    pub latest_runs: HashMap<ScheduledTaskId, ThreadId>,
+    /// What the user asks of it.
+    pub asks: Sends<Ask>,
 }
 
-impl Global for Host {}
-
-fn host(cx: &App) -> Option<Host> {
-    cx.try_global::<Host>().copied()
-}
-
-/// Which server is active, for a menu or a dialog about something of it. It
-/// asks [`is_active`] before it acts, as another can be active by then.
-pub fn active_server(cx: &App) -> Option<ServerId> {
-    (host(cx)?.server)(cx)
-}
-
-/// Whether `server`, which was active before, is so now. Another one can have a
-/// task of the same id, when one of the two took in a backup of the other.
-pub fn is_active(server: Option<&ServerId>, cx: &App) -> bool {
-    match (server, active_server(cx)) {
-        (Some(server), Some(active)) => server.is(&active),
-        (None, None) => true,
-        _ => false,
+impl OfServer {
+    /// Whether the views draw it as they draw `other`.
+    pub(crate) fn shows_the_same(&self, other: &Self) -> bool {
+        let Self {
+            id,
+            choices,
+            latest_runs,
+            // It goes by the server alone.
+            asks: _,
+        } = self;
+        (id, choices, latest_runs) == (&other.id, &other.choices, &other.latest_runs)
     }
 }
 
-/// The projects and models a task can use on the active server.
-pub fn task_choices(cx: &App) -> TaskChoices {
-    host(cx).map_or_else(TaskChoices::default, |host| (host.task_choices)(cx))
-}
-
-/// The model a new task in `project` starts with, as a new thread there
-/// would.
-pub fn default_task_model(project: &ProjectId, cx: &App) -> Option<ModelSelection> {
-    (host(cx)?.default_task_model)(project, cx)
-}
-
-/// The selection that picks `choice` for a task in place of `current`, with
-/// the options the user last chose for it.
-pub fn task_model(
-    choice: &ModelChoice,
-    current: Option<&ModelSelection>,
-    cx: &App,
-) -> ModelSelection {
-    host(cx).map_or_else(
-        || choice.selection(),
-        |host| (host.task_model)(choice, current, cx),
-    )
-}
-
-/// The thread `task`'s latest run went to, if it is listed.
-pub fn latest_run_thread(task: &ScheduledTask, cx: &App) -> Option<ThreadId> {
-    (host(cx)?.latest_run_thread)(task, cx)
-}
-
-/// Sends a change to a scheduled task to the active server. `None` when
-/// there is no server to send it to.
-pub fn call_scheduled(
-    call: ScheduledTaskCall,
-    cx: &App,
-) -> Option<impl Future<Output = Result<(), String>> + use<>> {
-    let backend = (host(cx)?.backend)(cx)?;
-    Some(server::call(&backend, call))
-}
-
-/// Lists the branches of `cwd` on the active server, and answers with the
-/// branch its runs branch from and whether it is in a repository. A folder
-/// whose branches could not be listed has no branch and counts as one.
-pub fn find_base(
-    cwd: String,
-    cx: &App,
-) -> Option<impl Future<Output = (Option<String>, bool)> + use<>> {
-    let host = host(cx)?;
-    let answer = (host.backend)(cx)?.find_refs(cwd);
-    Some(async move {
-        let found = answer.await.ok().and_then(Result::ok);
-        found.map_or((None, true), host.default_base)
-    })
-}
-
-/// Leaves the settings for `thread`.
-pub fn open_thread(thread: ThreadId, window: &mut Window, cx: &mut App) {
-    if let Some(host) = host(cx) {
-        (host.open_thread)(thread, window, cx);
-    }
+/// What the user asks of the server on screen, with where its answer goes. That ends without
+/// one when the server could not be asked.
+pub enum Ask {
+    /// To change a scheduled task.
+    Call(ScheduledTaskCall, oneshot::Sender<Result<(), String>>),
+    /// To find the branch that the runs in this folder branch from, and whether it is in a
+    /// repository.
+    FindBase(String, oneshot::Sender<(Option<String>, bool)>),
+    /// To leave the settings for a thread.
+    OpenThread(ThreadId),
 }
 
 #[cfg(test)]

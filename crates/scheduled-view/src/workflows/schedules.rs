@@ -40,7 +40,7 @@ use super::rows::Move;
 use super::run::{column, fact, facts, note, section};
 use super::stops::Stops;
 use super::{Go, Link, library, list, marks, names, on_this_server, workflow_title};
-use crate::{host, pickers};
+use crate::pickers;
 use text::t;
 
 pub(super) mod text;
@@ -302,7 +302,7 @@ impl SchedulesPane {
             parts.extend(self.render_notes(workflows, trigger, cx));
             parts.push(self.render_facts(workflows, trigger, cx));
             parts.push(self.render_skipped(trigger, cx));
-            parts.push(render_input(trigger, cx));
+            parts.push(render_input(&app, trigger, cx));
             parts.into_iter().map(column).collect::<Vec<_>>()
         });
         div()
@@ -563,16 +563,16 @@ fn why(skipped: &WorkflowSkippedOccurrence, cx: &App) -> String {
 }
 
 /// What its runs start with, but for the project, which is said above.
-fn render_input(trigger: &WorkflowTrigger, cx: &App) -> Div {
+fn render_input(app: &Link, trigger: &WorkflowTrigger, cx: &App) -> Div {
     let names = names(&trigger.workflow, cx);
     let muted = cx.theme().muted_foreground;
-    let models = host::task_choices(cx).models;
+    let models = &app.choices(cx).models;
     let subject = trigger.subject.as_ref().map(|subject| subject.key.as_str());
     let rows = trigger.input.iter().filter_map(|(input, value)| {
         let said = match value {
             Value::String(text) if Some(text.as_str()) == subject => return None,
             Value::String(text) => text.clone(),
-            Value::Object(_) => pickers::agent_name(&models, &ModelSelection(value.clone()))?,
+            Value::Object(_) => pickers::agent_name(models, &ModelSelection(value.clone()))?,
             _ => return None,
         };
         let name = names.input(input).to_owned();

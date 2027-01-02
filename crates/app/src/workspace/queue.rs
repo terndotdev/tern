@@ -11,6 +11,7 @@ use tern_protocol::vcs::{StatusInput, VCS_REFRESH_STATUS};
 use tern_scheduled::workflows;
 use tern_thread_panel::sections::Section;
 use tern_ui::Sends;
+use tokio::sync::oneshot;
 
 use super::*;
 use crate::state::{
@@ -652,6 +653,7 @@ impl Workspace {
                 workflows,
                 step_agent,
                 scheduled,
+                task_choices,
                 seen,
             } = &shown;
             if *workflows != self.shown.workflows {
@@ -707,6 +709,9 @@ impl Workspace {
             if *scheduled != self.shown.scheduled {
                 self.show_scheduled(cx);
             }
+            if *task_choices != self.shown.task_choices {
+                self.show_task_choices(cx);
+            }
             if *step_agent != self.shown.step_agent {
                 self.show_step_agent(cx);
             }
@@ -721,6 +726,21 @@ impl Workspace {
             self.take(Input::Counts(counts), cx);
         }
         self.wake_at(self.state.wakes().earliest(), cx);
+    }
+
+    /// Sends what comes of `answer` to who waits for `reply`, and nothing where that is `None`.
+    pub(super) fn pass_on<T: Send + 'static>(
+        answer: impl Future<Output = Option<T>> + Send + 'static,
+        reply: oneshot::Sender<T>,
+        cx: &App,
+    ) {
+        let pass = async move {
+            if let Some(answer) = answer.await {
+                // Who asked can have gone.
+                let _ = reply.send(answer);
+            }
+        };
+        cx.background_spawn(pass).detach();
     }
 
     /// What on screen counts the seconds, from the parts that have not moved to

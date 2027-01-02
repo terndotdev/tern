@@ -43,7 +43,8 @@ use tern_providers::models::{self, ModelChoice, OptionValue};
 use tern_providers::usage_limits;
 use tern_providers_view::content::Content as ProvidersContent;
 use tern_providers_view::model_picker::ModelPicker;
-use tern_scheduled_view::host::ScheduledTasksShown;
+use tern_scheduled_view::content::Content as Tasks;
+use tern_scheduled_view::host::ScheduledState;
 use tern_scheduled_view::step_bar;
 use tern_scheduled_view::workflows::text::t as workflows_text;
 use tern_sidebar::awaited::Origin;
@@ -186,7 +187,7 @@ pub use listings::install_listings;
 pub use mcp_sign_in::McpSignIns;
 pub(crate) use mcp_sign_in::{mcp_sign_in_request, sign_in_from_settings};
 pub(crate) use node_lock::{NodeLock, is_locked};
-pub use scheduled::{install_scheduled, open_thread, thread_title};
+pub use scheduled::{open_thread, thread_title};
 pub(crate) use sidebar::RENAME_CONTEXT;
 pub use tern_connections_view::front::finish_fronts;
 pub use usage::install_usage;
@@ -224,7 +225,8 @@ impl Workspace {
         let (asks, beside_asks) = (asks(Pane::Main), asks(Pane::Beside));
         let provider_asks = providers::asks(&door, cx);
         let providers = cx.new(|_| ProvidersContent::new(provider_asks));
-        let pane_view = cx.new(|cx| PaneView::new(asks, &providers, window, cx));
+        let tasks = cx.new(|_| Tasks::new(scheduled::pick_model));
+        let pane_view = cx.new(|cx| PaneView::new(asks, &providers, &tasks, window, cx));
         #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
         let workspace = cx.weak_entity();
         let workspace_opened = settings::picker_opened(&workspace, Picker::Workspace);
@@ -285,7 +287,7 @@ impl Workspace {
         });
         // The side chat pane's conversation, in the panel beside the thread.
         let side_view = cx.new(|cx| {
-            let mut view = PaneView::new(beside_asks, &providers, window, cx);
+            let mut view = PaneView::new(beside_asks, &providers, &tasks, window, cx);
             view.set_side_pane(cx);
             view
         });
@@ -390,7 +392,7 @@ impl Workspace {
                     area: Default::default(),
                     _main_changes: main_changes,
                 },
-                pages: stage::Pages::new(providers, cx),
+                pages: stage::Pages::new(providers, tasks, cx),
                 pickers: Pickers {
                     branches,
                     model,
@@ -815,7 +817,8 @@ impl Workspace {
             return;
         };
         let providers = self.stage.pages.providers.clone();
-        let page = cx.new(|cx| SettingsPage::new(providers, window, cx));
+        let tasks = self.stage.pages.tasks.clone();
+        let page = cx.new(|cx| SettingsPage::new(providers, tasks, window, cx));
         let closes = cx.subscribe_in(&page, window, |this, _, event, window, cx| match event {
             SettingsEvent::Close => this.close_settings(window, cx),
         });

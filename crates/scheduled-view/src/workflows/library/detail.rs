@@ -40,7 +40,7 @@ use super::super::{
 };
 use super::text::{Text, t};
 use super::{LibraryPane, definition_title, title};
-use crate::{host, pickers};
+use crate::pickers;
 
 /// What the steps of the open workflow are drawn from besides themselves.
 struct Shown<'a> {
@@ -867,7 +867,7 @@ fn shown<'a>(
         open,
         names: names(open.workflow(), cx),
         template: template(entry, open)?,
-        models: host::task_choices(cx).models,
+        models: app.choices(cx).models.clone(),
         confirm: app.autonomy(cx).confirm_publishing,
     };
     Some((open.plan()?, shown))

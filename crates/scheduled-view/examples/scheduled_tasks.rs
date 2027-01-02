@@ -4,44 +4,38 @@
 
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
-use serde_json::json;
 use tern_protocol::ids::ProjectId;
-use tern_protocol::shell::ModelSelection;
 use tern_providers_interface::ModelChoice;
-use tern_scheduled_view::host::{
-    Host, ScheduledState, ScheduledTasksShown, TaskChoices, TaskProject,
-};
+use tern_scheduled_view::content::Content;
+use tern_scheduled_view::host::{OfServer, ScheduledState, TaskChoices, TaskProject};
 use tern_scheduled_view::scheduled_tasks::ScheduledTasksView;
 use tern_ui::text;
 
 /// The one project and model the fake server offers.
-fn task_choices(_: &App) -> TaskChoices {
+fn choices() -> TaskChoices {
+    let project = ProjectId(tern_scheduled::testing::PROJECT.into());
+    let model = ModelChoice {
+        instance_id: "codex".into(),
+        provider: "Codex".into(),
+        driver: Some("codex".into()),
+        slug: "gpt-5".into(),
+        name: "GPT-5".into(),
+        short_name: "GPT-5".into(),
+        is_legacy: false,
+        runtime_modes: None,
+        plan_mode: true,
+        options: Vec::new(),
+    };
     TaskChoices {
         connected: true,
+        defaults: [(project.clone(), model.selection())].into(),
         projects: vec![TaskProject {
-            id: ProjectId(tern_scheduled::testing::PROJECT.into()),
+            id: project,
             title: "tern".into(),
             root: "/tmp/tern".into(),
         }],
-        models: vec![ModelChoice {
-            instance_id: "codex".into(),
-            provider: "Codex".into(),
-            driver: Some("codex".into()),
-            slug: "gpt-5".into(),
-            name: "GPT-5".into(),
-            short_name: "GPT-5".into(),
-            is_legacy: false,
-            runtime_modes: None,
-            plan_mode: true,
-            options: Vec::new(),
-        }],
+        models: vec![model],
     }
-}
-
-fn default_task_model(_: &ProjectId, _: &App) -> Option<ModelSelection> {
-    Some(ModelSelection(
-        json!({"instanceId": "codex", "model": "gpt-5"}),
-    ))
 }
 
 /// The window's content: the section, as the settings page shows it.
@@ -68,16 +62,15 @@ fn main() {
             cx.set_global(text::SystemLocale(text::system_locale()));
             cx.set_global(text::ChosenLocale(None));
             let list = tern_scheduled::testing::task_list(jiff::Timestamp::now());
-            cx.set_global(ScheduledTasksShown(Some(ScheduledState::Loaded(list))));
-            cx.set_global(Host {
-                server: |_| None,
-                backend: |_| None,
-                task_choices,
-                default_task_model,
-                task_model: |choice, _, _| choice.selection(),
-                latest_run_thread: |_, _| None,
-                open_thread: |_, _, _| {},
-                default_base: |_| (None, true),
+            let content = cx.new(|cx| {
+                let mut content = Content::new(|choice, _, _| choice.selection());
+                content.show_tasks(Some(ScheduledState::Loaded(list)), cx);
+                let server = OfServer {
+                    choices: choices(),
+                    ..OfServer::default()
+                };
+                content.show_server(Some(server), cx);
+                content
             });
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -91,7 +84,7 @@ fn main() {
                 tern_ui::theme::install(cx);
                 Theme::sync_system_appearance(Some(window), cx);
                 cx.new(|cx| Example {
-                    section: cx.new(ScheduledTasksView::new),
+                    section: cx.new(|cx| ScheduledTasksView::new(content, cx)),
                 })
             })
             .unwrap_or_else(|error| {

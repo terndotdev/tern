@@ -77,12 +77,7 @@ impl Workspace {
                     return;
                 };
                 let answer = backend.provider_setup(call);
-                cx.background_spawn(async move {
-                    if let Ok(answer) = answer.await {
-                        let _ = reply.send(answer);
-                    }
-                })
-                .detach();
+                Self::pass_on(async { answer.await.ok() }, reply, cx);
             }
             ServerAsk::Account(change, reply) => {
                 let (target, request) = *change;

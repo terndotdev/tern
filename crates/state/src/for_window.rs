@@ -6,7 +6,7 @@ use tern_conversation::file_saves::FileSaves;
 use tern_core::panel::PanelMode;
 use tern_core::panel::close_key::Press;
 use tern_core::panel::owners::Owner;
-use tern_core::{Instant, Kept};
+use tern_core::{Instant, Kept, Unique};
 use tern_devices::apart::Screens;
 use tern_devices::user_devices::UserDevices;
 use tern_l10n::Locale;
@@ -142,7 +142,7 @@ pub(super) struct ForWindow {
     close_tab_press: Press,
     /// The options the user last chose for each model, whichever server offers it, as the
     /// preferences keep them.
-    model_options: RememberedOptions,
+    model_options: Kept<RememberedOptions>,
     /// Whether edits of files are written by themselves, as the preferences say.
     auto_save: bool,
     /// The edits of files that are not written yet, whichever server they go to.
@@ -235,7 +235,7 @@ impl ForWindow {
             panel_prefs: panel,
             panel_at_launch: Some(panel.mode).filter(|mode| *mode != PanelMode::Collapsed),
             close_tab_press: Press::default(),
-            model_options,
+            model_options: Kept::new(model_options),
             auto_save,
             file_saves: FileSaves::default(),
             finishing: Vec::new(),
@@ -386,11 +386,16 @@ impl ForWindow {
     }
 
     pub(super) fn remember_options(&mut self, options: RememberedOptions) {
-        self.model_options = options;
+        *self.model_options.change() = options;
     }
 
     pub(super) fn model_options(&self) -> &RememberedOptions {
-        &self.model_options
+        self.model_options.get()
+    }
+
+    /// Another one each time the preferences changed.
+    pub(super) fn options_as_of(&self) -> Unique {
+        self.model_options.revision()
     }
 
     pub(super) fn open_file(&mut self, attachment: String, opening: OpeningFile) {

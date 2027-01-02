@@ -172,6 +172,20 @@ pub struct ProvidersAsOf {
     checked: Unique,
 }
 
+/// As of when a scheduled task and a run of a workflow are offered what there is: another
+/// value whenever that may be another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TaskChoicesAsOf {
+    server: ServerId,
+    connected: bool,
+    config: Unique,
+    /// The projects, and the threads that the latest runs went to.
+    rows: Unique,
+    tasks: Unique,
+    /// The options that the user last chose for each model.
+    options: Unique,
+}
+
 /// What the window follows on a server while it is on screen. It is worked out
 /// anew after each input and asked for where it differs.
 struct Followed {
@@ -389,6 +403,17 @@ impl Server {
     /// Another one each time the server says how its scheduled tasks are.
     pub(super) fn scheduled_as_of(&self) -> (ServerId, Unique) {
         (self.id, self.scheduled.revision())
+    }
+
+    pub(super) fn task_choices_as_of(&self, options: Unique) -> TaskChoicesAsOf {
+        TaskChoicesAsOf {
+            server: self.id,
+            connected: self.is_connected(),
+            config: self.config_as_of(),
+            rows: self.rows_revision(),
+            tasks: self.scheduled.revision(),
+            options,
+        }
     }
 
     pub(super) fn schedule(&mut self, scheduled: ScheduledState) {

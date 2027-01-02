@@ -9,6 +9,7 @@ use tern_core::Unique;
 use tern_listings_view::link_menu::LinkMenu;
 use tern_providers_view::content::Content as ProvidersContent;
 use tern_scheduled::workflows::doing::FormAnswer;
+use tern_scheduled_view::content::Content as Tasks;
 use tern_scheduled_view::workflows::{Content, Link, WorkflowsPage};
 use tern_sidebar_view::archive::ArchivePage;
 use tern_usage_view::page::UsagePage;
@@ -33,6 +34,9 @@ pub(in crate::workspace) struct Pages {
     /// What the settings show of the providers and their accounts, and so do the limits in the
     /// thread panel and the notice of a run that a limit stopped.
     pub(in crate::workspace) providers: Entity<ProvidersContent>,
+    /// The scheduled tasks of the server on screen and what one can be made of, for the
+    /// settings, the forms of the workflows and the messages that a task sent.
+    pub(in crate::workspace) tasks: Entity<Tasks>,
     usage: Option<(LayerId, Entity<UsagePage>)>,
     /// The menu of a link on the listing, which goes with it, by a number of its own.
     pub(in crate::workspace) link_menu: Option<(Unique, LinkMenu)>,
@@ -112,7 +116,11 @@ impl<Page: Copy + PartialEq, Focus: Clone> Layers<Page, Focus> {
 }
 
 impl Pages {
-    pub(in crate::workspace) fn new(providers: Entity<ProvidersContent>, cx: &mut App) -> Self {
+    pub(in crate::workspace) fn new(
+        providers: Entity<ProvidersContent>,
+        tasks: Entity<Tasks>,
+        cx: &mut App,
+    ) -> Self {
         Self {
             layers: Layers::new(),
             archive: None,
@@ -122,6 +130,7 @@ impl Pages {
             workflows_link: None,
             settings: None,
             providers,
+            tasks,
             usage: None,
             link_menu: None,
             forms: HashMap::new(),

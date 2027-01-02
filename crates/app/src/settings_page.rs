@@ -51,6 +51,7 @@ use tern_providers_view::limit_settings::{self, Item as LimitItem};
 use tern_providers_view::minutes_setting::Item as Minutes;
 use tern_providers_view::provider_settings::{AccountPageChanged, ProvidersView};
 use tern_providers_view::text::t as providers_text;
+use tern_scheduled_view::content::Content as Tasks;
 use tern_scheduled_view::scheduled_tasks::ScheduledTasksView;
 use tern_scheduled_view::text::t as scheduled_text;
 use tern_scheduled_view::workflows::setting::{self as workflows_setting, WorkflowItem};
@@ -640,7 +641,12 @@ impl EventEmitter<SettingsEvent> for SettingsPage {}
 
 impl SettingsPage {
     /// `content` has the providers of the server on screen and the Claude accounts.
-    pub fn new(content: Entity<Content>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        content: Entity<Content>,
+        tasks: Entity<Tasks>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t(cx).settings_search));
         let typing = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
@@ -730,7 +736,7 @@ impl SettingsPage {
             node,
             shortcuts,
             git_cli,
-            scheduled: cx.new(ScheduledTasksView::new),
+            scheduled: cx.new(|cx| ScheduledTasksView::new(tasks, cx)),
             providers,
             skills: custom_skills::view(&content, cx),
             mcp_servers: mcp_servers::view(cx),

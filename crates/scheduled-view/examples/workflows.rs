@@ -47,7 +47,8 @@ use tern_scheduled::workflows::sidebar::Folds;
 use tern_scheduled::workflows::state::agents::{AgentEditing, Pick};
 use tern_scheduled::workflows::state::{CommandId, OpenRun, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure, step_of};
-use tern_scheduled_view::host::{self, TaskChoices, TaskProject};
+use tern_scheduled_view::content::Content as Tasks;
+use tern_scheduled_view::host::{OfServer, TaskChoices, TaskProject};
 use tern_scheduled_view::workflows::{
     Around, Content, Drawn, Link, ListPlace, PageAsk, Project, ServerChoice, WorkflowsPage,
     planned_agent,
@@ -64,7 +65,7 @@ const THREAD: &str = "thread-compare";
 const ANSWERS_AFTER: Duration = Duration::from_millis(1_500);
 
 /// The project of the fake runs, and the models their agents work on.
-fn task_choices(_: &App) -> TaskChoices {
+fn task_choices() -> TaskChoices {
     TaskChoices {
         connected: true,
         projects: vec![TaskProject {
@@ -73,6 +74,7 @@ fn task_choices(_: &App) -> TaskChoices {
             root: "/tmp/tern".into(),
         }],
         models: testing::models(),
+        ..TaskChoices::default()
     }
 }
 
@@ -546,7 +548,16 @@ fn link(
         agent_picker: Box::new(move |cx| agent_picker(&example, cx)),
         badge: |_, _| None,
     });
-    Rc::new(Link::new(Some(of), content.clone(), asks, drawn))
+    let tasks = cx.new(|cx| {
+        let mut tasks = Tasks::new(|choice, _, _| choice.selection());
+        let server = OfServer {
+            choices: task_choices(),
+            ..OfServer::default()
+        };
+        tasks.show_server(Some(server), cx);
+        tasks
+    });
+    Rc::new(Link::new(Some(of), content.clone(), tasks, asks, drawn))
 }
 
 /// A menu in place of the app's model picker, which is another crate's.
@@ -874,16 +885,6 @@ fn main() {
             gpui_kit::init(cx);
             cx.set_global(text::SystemLocale(text::system_locale()));
             cx.set_global(ChosenLocale(None));
-            cx.set_global(host::Host {
-                server: |_| None,
-                backend: |_| None,
-                task_choices,
-                default_task_model: |_, _| None,
-                task_model: |choice, _, _| choice.selection(),
-                latest_run_thread: |_, _| None,
-                open_thread: |_, _, _| {},
-                default_base: |_| (None, true),
-            });
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,

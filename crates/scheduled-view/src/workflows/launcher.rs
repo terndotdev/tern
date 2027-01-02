@@ -38,7 +38,7 @@ use tern_ui::surfaces;
 use super::question::aside;
 use super::run::{note, skeleton};
 use super::{Go, Link, names};
-use crate::host::{self, ServerId, TaskChoices};
+use crate::host::{ServerId, TaskChoices};
 use crate::pickers;
 use crate::schedule_editor::{Changed, ScheduleEditor};
 use text::t;
@@ -87,7 +87,7 @@ pub(super) fn open<P: EventEmitter<Go>>(
             _ => None,
         };
         let mut launcher = Launcher {
-            server: host::active_server(cx),
+            server: app.server(cx),
             current: given.or_else(|| app.current_project(cx)),
             app,
             offer: Offer::default(),
@@ -292,11 +292,17 @@ impl Form {
         self.filled.project(listed, current)
     }
 
-    fn chosen(&self, offer: &Offer, current: Option<&ProjectId>, cx: &App) -> Chosen<'_> {
+    fn chosen(
+        &self,
+        app: &Link,
+        offer: &Offer,
+        current: Option<&ProjectId>,
+        cx: &App,
+    ) -> Chosen<'_> {
         let agents = self.filled.agents(&Offered {
             models: &offer.choices.models,
             own: offer.own.clone(),
-            select: &|model| host::task_model(model, None, cx),
+            select: &|model| app.pick_model(model, None, cx),
         });
         Chosen {
             project: self.project(&offer.choices, current).cloned(),
@@ -308,7 +314,7 @@ impl Form {
 impl Launcher {
     /// Whether the launcher's server is the active one.
     fn is_here(&self, cx: &App) -> bool {
-        host::is_active(self.server.as_ref(), cx)
+        self.app.is_on_screen(self.server.as_ref(), cx)
     }
 
     /// Takes in what the server has for a run now, unless another one is active
@@ -317,10 +323,10 @@ impl Launcher {
         if !self.is_here(cx) {
             return;
         }
-        let choices = host::task_choices(cx);
+        let choices = self.app.choices(cx).clone();
         let form = self.form.as_ref().and_then(|form| form.as_ref().ok());
         let project = form.and_then(|form| form.project(&choices, self.current.as_ref()));
-        let own = project.and_then(|project| host::default_task_model(project, cx));
+        let own = project.and_then(|project| choices.defaults.get(project).cloned());
         self.offer = Offer { choices, own };
     }
 
@@ -435,7 +441,7 @@ impl Launcher {
             return None;
         };
         let text = t(cx);
-        let chosen = form.chosen(&self.offer, self.current.as_ref(), cx);
+        let chosen = form.chosen(&self.app, &self.offer, self.current.as_ref(), cx);
         let written = |input: &str| {
             let field = form.field(input);
             field.map_or_else(String::new, |field| field.value(cx))
@@ -546,7 +552,7 @@ impl Launcher {
     fn render_form(&self, form: &Form, cx: &Context<Self>) -> Vec<AnyElement> {
         let text = t(cx);
         let choices = &self.offer.choices;
-        let chosen = form.chosen(&self.offer, self.current.as_ref(), cx);
+        let chosen = form.chosen(&self.app, &self.offer, self.current.as_ref(), cx);
         let template = form.template();
         let names = names(&self.workflow, cx);
         let mut fields: Vec<AnyElement> = self
@@ -647,7 +653,7 @@ impl Launcher {
             .startable()
             .fitting(&input.name, &choices.models);
         let none = fitting.is_empty();
-        let (launcher, id) = (cx.weak_entity(), input.name.clone());
+        let (launcher, app, id) = (cx.weak_entity(), self.app.clone(), input.name.clone());
         let current = agent.cloned();
         let picker = pickers::model(
             format!("launcher-agent-{id}"),
@@ -655,7 +661,7 @@ impl Launcher {
             agent,
             text.choose_agent,
             move |model, cx| {
-                let agent = host::task_model(model, current.as_ref(), cx);
+                let agent = app.pick_model(model, current.as_ref(), cx);
                 let _ = launcher.update(cx, |launcher, cx| {
                     launcher.change(|filled| filled.pick_agent(&id, agent), cx)
                 });

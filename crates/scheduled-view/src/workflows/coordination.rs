@@ -33,8 +33,9 @@ use super::run::{facts_line, heading};
 use super::stops::Stops;
 use super::text::t as page;
 use super::{WorkflowsPage, flow, marks};
-use crate::host::{self, TaskChoices};
+use crate::host::TaskChoices;
 use crate::pickers;
+use crate::workflows::link::Link;
 
 use text::t;
 
@@ -53,11 +54,11 @@ pub(super) const METRICS: Metrics = Metrics {
 const LINKS: usize = 2;
 
 /// The row of `graph` in the list.
-pub(super) fn row(graph: &Graph, cx: &App) -> Row {
+pub(super) fn row(app: &Link, graph: &Graph, cx: &App) -> Row {
     let (text, page) = (t(cx), page(cx));
     let state = graph.state();
     let asks = graph.asks().len();
-    let project = project(&host::task_choices(cx), graph.coordinator);
+    let project = project(app.choices(cx), graph.coordinator);
     Row {
         id: format!("workflow-graph-{}", graph.id()),
         icon: marks::small_step_icon(state, cx),
@@ -191,7 +192,7 @@ impl WorkflowsPage {
             return div().into_any_element();
         };
         let shown = Shown {
-            choices: host::task_choices(cx),
+            choices: app.choices(cx).clone(),
             stale: coordination.is_stale(),
             now: Timestamp::now(),
         };
@@ -270,7 +271,7 @@ impl WorkflowsPage {
         let facts = facts_line(
             "workflow-graph-facts",
             [
-                (text.project, project(&host::task_choices(cx), coordinator)),
+                (text.project, project(self.app.choices(cx), coordinator)),
                 (
                     page.workers,
                     Some((text.workers_at_work)(graph.worker_count(), at_work)),

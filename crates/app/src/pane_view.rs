@@ -24,7 +24,7 @@ use tern_connections_view::folder_change;
 use tern_conversation_view::text::t;
 use tern_preview_view::pages::Pages;
 use tern_providers_view::content::{Changed, Content};
-use tern_scheduled_view::host::ScheduledTasksShown;
+use tern_scheduled_view::content::{self as scheduled, Content as Tasks};
 use tern_ui::Sends;
 use tern_ui::scroller::ScrollerState;
 
@@ -140,10 +140,12 @@ impl PaneView {
         field.focus_handle(cx).focus(window, cx);
     }
 
-    /// `providers` has the accounts that a run a limit stopped could go on with.
+    /// `providers` has the accounts that a run a limit stopped could go on with, and `tasks`
+    /// those that sent a message.
     pub fn new(
         asks: Sends<PaneAsk>,
         providers: &Entity<Content>,
+        tasks: &Entity<Tasks>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -156,7 +158,7 @@ impl PaneView {
             scroller: scroller.clone(),
             look: uses::look(cx),
             muted_notices: prefs::get(cx).muted_mcp_notices,
-            uses: Arc::new(uses::uses(providers.clone())),
+            uses: Arc::new(uses::uses(providers.clone(), tasks.clone())),
             images: asks.with(PaneAsk::Image),
             home,
             on_read: pages::follow(&pages),
@@ -186,8 +188,12 @@ impl PaneView {
             }
         })
         .detach();
-        cx.observe_global::<ScheduledTasksShown>(|_, cx| cx.notify())
-            .detach();
+        cx.subscribe(tasks, |_, _, changed, cx| {
+            if *changed == scheduled::Changed::Tasks {
+                cx.notify();
+            }
+        })
+        .detach();
         let mut view = Self {
             talk: talk::Given::nothing(),
             conversation,

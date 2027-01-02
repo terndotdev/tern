@@ -6,7 +6,8 @@ use tern_protocol::workflow::{WorkflowErrorReason, WorkflowRequestError, Workflo
 use tern_providers_interface::ModelChoice;
 
 use super::*;
-use crate::host::{self, ServerId, TaskChoices, TaskProject};
+use crate::content::Content as Tasks;
+use crate::host::{OfServer, ServerId, TaskChoices, TaskProject};
 
 /// What the fake server has for a run.
 struct Offered(TaskChoices);
@@ -29,27 +30,55 @@ pub(super) fn choices() -> TaskChoices {
         connected: true,
         projects: vec![project("app"), project("docs")],
         models,
+        ..TaskChoices::default()
     }
 }
 
 /// Has the server offer `choices` to the dialogs.
 pub(super) fn offer(choices: TaskChoices, cx: &mut App) {
     cx.set_global(Offered(choices));
-    cx.set_global(host::Host {
-        server: |cx| {
-            Some(ServerId {
-                address: cx.global::<OnScreen>().0.into(),
-                environment: None,
-            })
-        },
-        backend: |_| None,
-        task_choices: |cx| cx.global::<Offered>().0.clone(),
-        default_task_model: |_, _| Some(testing::models()[0].selection()),
-        task_model: |choice, _, _| choice.selection(),
-        latest_run_thread: |_, _| None,
-        open_thread: |_, _, _| {},
-        default_base: |_| (None, true),
-    });
+    show_offered(cx);
+}
+
+/// What the dialogs read of the server on screen, once they have a way to it.
+struct TasksShown(Entity<Tasks>);
+
+impl Global for TasksShown {}
+
+pub(super) fn tasks(cx: &mut App) -> Entity<Tasks> {
+    if let Some(TasksShown(tasks)) = cx.try_global() {
+        return tasks.clone();
+    }
+    let tasks = cx.new(|_| Tasks::new(|choice, _, _| choice.selection()));
+    cx.set_global(TasksShown(tasks.clone()));
+    show_offered(cx);
+    tasks
+}
+
+/// Gives the dialogs what the server that is on screen by now offers.
+pub(super) fn show_offered(cx: &mut App) {
+    let Some(TasksShown(tasks)) = cx.try_global() else {
+        return;
+    };
+    let offered = cx.try_global::<Offered>();
+    let mut choices = offered.map_or_else(TaskChoices::default, |offered| offered.0.clone());
+    let model = testing::models()[0].selection();
+    let projects = choices.projects.iter();
+    choices.defaults = projects
+        .map(|project| (project.id.clone(), model.clone()))
+        .collect();
+    let on_screen = cx.try_global::<OnScreen>();
+    let server = OfServer {
+        id: on_screen.map(|on_screen| ServerId {
+            address: on_screen.0.into(),
+            environment: None,
+        }),
+        choices,
+        ..OfServer::default()
+    };
+    tasks
+        .clone()
+        .update(cx, |tasks, cx| tasks.show_server(Some(server), cx));
 }
 
 impl<'a> Shown<'a> {
@@ -65,7 +94,7 @@ impl<'a> Shown<'a> {
     /// Has the server on screen offer `choices`.
     pub(super) fn offers(&mut self, choices: TaskChoices) {
         self.cx.update(|window, cx| {
-            cx.set_global(Offered(choices));
+            offer(choices, cx);
             window.refresh();
         });
         self.draw();
@@ -208,7 +237,7 @@ fn a_start_waits_for_the_server_it_was_opened_on(cx: &mut TestAppContext) {
     shown.offers(TaskChoices {
         connected: true,
         projects: vec![project("elsewhere")],
-        models: Vec::new(),
+        ..TaskChoices::default()
     });
     shown.click("launcher-send");
     assert_eq!(shown.started(), []);

@@ -9,7 +9,9 @@ use tern_protocol::ids::{
     ProjectId, ThreadId, WorkflowQuestionId, WorkflowRunId, WorkflowTriggerId,
 };
 use tern_protocol::server::WorkflowAutonomy;
+use tern_protocol::shell::ModelSelection;
 use tern_protocol::workflow::WorkflowThread;
+use tern_providers_interface::ModelChoice;
 use tern_scheduled::coordination::Coordination;
 use tern_scheduled::workflows::doing::{Act, Doing, FormAnswer, FormAsks};
 use tern_scheduled::workflows::launch::{Startable, Unready};
@@ -21,6 +23,9 @@ use tern_scheduled::workflows::state::{CommandId, Workflows};
 use tern_scheduled::workflows::{Command, Done, Failure};
 use tern_ui::Sends;
 use tokio::sync::oneshot;
+
+use crate::content::{self, Content as Tasks};
+use crate::host::{ServerId, TaskChoices};
 
 /// A server tern follows, as the page's menu names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,22 +144,26 @@ pub struct Drawn {
 pub struct Link {
     of: Option<WorkflowsOf>,
     content: Entity<Content>,
+    tasks: Entity<Tasks>,
     asks: Sends<PageAsk>,
     drawn: Rc<Drawn>,
 }
 
 impl Link {
     /// `asks` is to drop what comes once the server on screen is not the one `of` names, but
-    /// for a form, which hears that ([`FormAsks::offline`]).
+    /// for a form, which hears that ([`FormAsks::offline`]). `tasks` has what the forms
+    /// offer.
     pub fn new(
         of: Option<WorkflowsOf>,
         content: Entity<Content>,
+        tasks: Entity<Tasks>,
         asks: Sends<PageAsk>,
         drawn: Rc<Drawn>,
     ) -> Self {
         Self {
             of,
             content,
+            tasks,
             asks,
             drawn,
         }
@@ -241,6 +250,31 @@ impl Link {
 
     pub(super) fn current_project(&self, cx: &App) -> Option<ProjectId> {
         self.around(cx).current_project.clone()
+    }
+
+    /// The projects and the models of the server on screen.
+    pub(super) fn choices<'a>(&self, cx: &'a App) -> &'a TaskChoices {
+        self.tasks.read(cx).choices()
+    }
+
+    /// Which server is on screen, for a form that asks [`Self::is_on_screen`] before it goes
+    /// on, as another can be there by then.
+    pub(super) fn server(&self, cx: &App) -> Option<ServerId> {
+        self.tasks.read(cx).server().cloned()
+    }
+
+    pub(super) fn is_on_screen(&self, server: Option<&ServerId>, cx: &App) -> bool {
+        self.tasks.read(cx).is_on_screen(server)
+    }
+
+    /// The selection that picks `choice` in place of `current`.
+    pub(super) fn pick_model(
+        &self,
+        choice: &ModelChoice,
+        current: Option<&ModelSelection>,
+        cx: &App,
+    ) -> ModelSelection {
+        content::pick_model(&self.tasks, choice, current, cx)
     }
 
     pub(super) fn agent_picker(&self, cx: &App) -> Option<AnyElement> {
