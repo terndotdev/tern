@@ -15,11 +15,12 @@ use tern_protocol::project::{READ_FILE, WRITE_FILE};
 
 use super::ANSWER_WAIT;
 use crate::keymap::primary_key;
+use crate::state::Link;
 use crate::workspace::test_support::open_file::{
     Server, draw, file, open, open_file, open_window, path, target, turn_auto_save_off,
 };
 use crate::workspace::test_support::{self, FOLDER, SERVER};
-use crate::workspace::{Link, Workspace, conversation_text};
+use crate::workspace::{Workspace, conversation_text};
 
 const REFRESH: &str = "file-refresh";
 

@@ -44,6 +44,7 @@ mod pages;
 mod panels;
 mod pictures;
 mod place;
+mod route;
 mod seen;
 mod sending;
 mod server;
@@ -95,11 +96,13 @@ pub use panels::{Panel, PanelCame, PanelChange, PanelPrefs, Slot, TabChange};
 pub use pictures::PictureId;
 pub use place::PlaceId;
 use place::{Draft, OnThread, Place};
+pub use route::{LeftOfEvent, route};
 pub use seen::{Tell, alert_key};
 pub use sending::{CannotSend, SendAsk, Sought};
+use server::is_of_projects;
 pub use server::{
     AccessId, LimitsChange, LimitsRequest, Link, ProjectMoved, ProvidersAsOf, Server, ServerId,
-    ServerStatus, is_of_projects,
+    ServerStatus,
 };
 pub use setup_terminals::{SetupSays, SetupTerminalId};
 pub use side_chats::{NoSideChat, SideChatChange, SideChatEnd};

@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use super::*;
 use crate::state::Effect;
+use crate::state::LeftOfEvent;
 use crate::state::Reply;
 use tern_devices::server::DeviceEvent;
 #[cfg(target_os = "macos")]
@@ -69,13 +70,38 @@ impl Workspace {
             None => After::nothing(),
         };
         match left {
-            Left::Backend(event) => self.receive_backend(&from, *event, refused, changed, cx),
-            Left::Shell { of_projects } => {
-                let effects = std::mem::take(&mut effects);
-                self.shell_came(&from, of_projects, changed, moved, effects, cx);
-            }
-            Left::Config => self.config_came(&from, cx),
-            Left::Nothing => {}
+            Left::Server(left) => match left {
+                LeftOfEvent::Event(event) => {
+                    self.receive_backend(&from, *event, refused, changed, cx)
+                }
+                LeftOfEvent::Shell { of_projects } => {
+                    let effects = std::mem::take(&mut effects);
+                    self.shell_came(&from, of_projects, changed, moved, effects, cx);
+                }
+                LeftOfEvent::Config => self.config_came(&from, cx),
+                LeftOfEvent::Nothing => {}
+                LeftOfEvent::Attachment { id, bytes } => {
+                    if on_screen {
+                        let opening = match reply {
+                            Some(Reply::Opening(opening)) => Some(opening),
+                            _ => None,
+                        };
+                        self.attachment_came(id, bytes, opening, cx);
+                    }
+                }
+                LeftOfEvent::File { file, result } => {
+                    // Without one the window left the server since, and whoever asked with it. Then
+                    // that it could not be read is of no use to the user either.
+                    if let Some(Reply::ReadFor(owner)) = reply {
+                        self.file_came(&from, owner, file, result, cx);
+                    }
+                }
+                LeftOfEvent::Found(result) => {
+                    if let Some(Reply::FoundFor { slot, ticket }) = reply {
+                        self.contents_found(slot, ticket, result, cx);
+                    }
+                }
+            },
             // A terminal keeps running while its server or thread is not on screen.
             Left::TerminalStream {
                 thread,
@@ -93,27 +119,6 @@ impl Workspace {
                 folder,
                 message,
             } => self.terminal_folder_missing(&from, thread, terminal, &folder, message, cx),
-            Left::Attachment { id, bytes } => {
-                if on_screen {
-                    let opening = match reply {
-                        Some(Reply::Opening(opening)) => Some(opening),
-                        _ => None,
-                    };
-                    self.attachment_came(id, bytes, opening, cx);
-                }
-            }
-            Left::File { file, result } => {
-                // Without one the window left the server since, and whoever asked with it. Then
-                // that it could not be read is of no use to the user either.
-                if let Some(Reply::ReadFor(owner)) = reply {
-                    self.file_came(&from, owner, file, result, cx);
-                }
-            }
-            Left::Found(result) => {
-                if let Some(Reply::FoundFor { slot, ticket }) = reply {
-                    self.contents_found(slot, ticket, result, cx);
-                }
-            }
             Left::Devices => self.devices_came(&from, on_screen, cx),
             Left::Device(event) => self.receive_device(on_screen, event, cx),
             #[cfg(target_os = "macos")]

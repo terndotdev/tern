@@ -57,7 +57,7 @@ impl ServerId {
 }
 
 /// Whether `item` can change a server's projects, not its threads alone.
-pub fn is_of_projects(item: &ShellStreamItem) -> bool {
+pub(super) fn is_of_projects(item: &ShellStreamItem) -> bool {
     matches!(
         item,
         ShellStreamItem::Snapshot { .. }
