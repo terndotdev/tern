@@ -15,3 +15,4 @@ pub mod placement;
 pub mod tabs;
 pub mod text;
 pub mod top_bar;
+mod window_controls;

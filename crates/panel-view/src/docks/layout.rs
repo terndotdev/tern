@@ -15,6 +15,18 @@ pub const MAIN_WIDTH: f32 = 360.;
 const MAIN_HEIGHT: f32 = 200.;
 /// The least that leaves room for a list beside its detail pane.
 pub const LISTING_WIDTH: f32 = 540.;
+/// The least of the top bar that holds the panel's tabs with the buttons after
+/// them, besides what the window's own buttons take. The panel has it at its
+/// narrowest.
+const TITLE_TABS_WIDTH: f32 = 360.;
+
+/// The window that the docks are laid out in.
+#[derive(Clone, Copy)]
+pub(super) struct Frame {
+    pub(super) size: Size<Pixels>,
+    /// How wide the window's own buttons are at the right end of its top bar.
+    pub(super) controls: Pixels,
+}
 
 #[derive(Clone, Copy)]
 struct Area {
@@ -137,16 +149,18 @@ pub struct Layout {
     /// The surface that takes the conversation's place.
     pub fill: Option<Surface>,
     rest: Area,
+    /// How wide the window's own buttons are in the bar's part over the panel.
+    controls: Pixels,
     /// Whether the window is too narrow to dock beside the conversation.
     pub(super) compact: bool,
 }
 
 impl Layout {
-    /// Lays out the surfaces that show in a window `viewport` large, beside
-    /// a sidebar `sidebar` wide. A `page` such as the pull requests, which
+    /// Lays out the surfaces that show in the window `frame`, beside a
+    /// sidebar `sidebar` wide. A `page` such as the pull requests, which
     /// shows in place of the conversation, keeps that much of the width.
     pub(super) fn new(
-        viewport: Size<Pixels>,
+        frame: Frame,
         sidebar: f32,
         prefs: PanelLayouts,
         tools: bool,
@@ -154,8 +168,8 @@ impl Layout {
         page: Option<f32>,
         drag: Option<DraggedExtent>,
     ) -> Self {
-        let right = f32::from(viewport.width);
-        let bottom = f32::from(viewport.height);
+        let right = f32::from(frame.size.width);
+        let bottom = f32::from(frame.size.height);
         let mut rest = Area {
             width: (right - sidebar).max(0.),
             height: (bottom - look::TOP_BAR_HEIGHT).max(0.),
@@ -212,6 +226,7 @@ impl Layout {
             inner,
             fill,
             rest,
+            controls: frame.controls,
             compact,
         }
     }
@@ -228,11 +243,13 @@ impl Layout {
         self.fill.is_none().then_some(self.rest.width)
     }
 
-    /// How wide the panel's tabs are in the title bar, when the panel is
-    /// wide enough at the right to have them there.
+    /// How wide the title bar's part over the panel is, when it holds the
+    /// panel's tabs: the panel is at the right, and wide enough for them
+    /// beside the window's own buttons. Otherwise the panel's header has them.
     pub fn title_tabs_width(&self) -> Option<Pixels> {
+        let least = TITLE_TABS_WIDTH + f32::from(self.controls);
         self.split(Surface::Tools)
-            .filter(|split| split.dock == Dock::Right && split.extent >= 360.)
+            .filter(|split| split.dock == Dock::Right && split.extent >= least)
             .map(|split| px(split.extent))
     }
 
@@ -252,18 +269,19 @@ mod tests {
     use gpui_kit::{point, px, size};
     use tern_ui::look;
 
-    use super::{Dock, Layout, PanelLayouts, PanelMode, Surface};
+    use super::{Dock, Frame, Layout, PanelLayouts, PanelMode, Surface};
+
+    /// A window with nothing of its own at the right of its top bar, as on
+    /// macOS.
+    fn frame(width: f32, height: f32) -> Frame {
+        Frame {
+            size: size(px(width), px(height)),
+            controls: px(0.),
+        }
+    }
 
     fn split_layout(width: f32, height: f32, prefs: PanelLayouts) -> Layout {
-        Layout::new(
-            size(px(width), px(height)),
-            280.,
-            prefs,
-            true,
-            true,
-            None,
-            None,
-        )
+        Layout::new(frame(width, height), 280., prefs, true, true, None, None)
     }
 
     #[test]
@@ -281,6 +299,33 @@ mod tests {
         );
         assert_eq!(terminal.width, 560.);
         assert_eq!(layout.title_tabs_width(), Some(px(360.)));
+    }
+
+    /// The window's buttons took their room from the tabs on Windows and Linux.
+    /// At the panel's narrowest the tab was cut short and the "+" was gone.
+    #[test]
+    fn the_title_bar_holds_the_tabs_once_they_have_room_beside_the_windows_buttons() {
+        let tabs_width = |controls: f32, panel: f32| {
+            let mut prefs = PanelLayouts::default();
+            prefs.resize(Surface::Tools, Dock::Right, panel);
+            let frame = Frame {
+                controls: px(controls),
+                ..frame(1600., 800.)
+            };
+            let layout = Layout::new(frame, 280., prefs, true, false, None, None);
+            // The panel is as wide as ever, whichever row has its tabs.
+            assert_eq!(layout.split(Surface::Tools).unwrap().extent, panel);
+            layout.title_tabs_width()
+        };
+        // macOS, then Linux with the close button alone, then Windows and
+        // Linux with all three.
+        for (controls, least) in [(0., 360.), (34., 394.), (102., 462.)] {
+            assert_eq!(tabs_width(controls, least), Some(px(least)));
+            if controls > 0. {
+                assert_eq!(tabs_width(controls, 360.), None);
+                assert_eq!(tabs_width(controls, least - 1.), None);
+            }
+        }
     }
 
     #[test]
@@ -329,7 +374,7 @@ mod tests {
         panels.move_to(Surface::Tools, Dock::Bottom);
         panels.set_mode(Surface::Tools, PanelMode::Maximized);
         let layout = Layout::new(
-            size(px(1600.), px(800.)),
+            frame(1600., 800.),
             280.,
             panels,
             true,
@@ -344,7 +389,7 @@ mod tests {
         // A wider panel gives way to the list in a narrower window.
         panels.resize(Surface::Tools, Dock::Right, 520.);
         let narrower = Layout::new(
-            size(px(1200.), px(800.)),
+            frame(1200., 800.),
             280.,
             panels,
             true,
@@ -354,7 +399,7 @@ mod tests {
         );
         assert_eq!(narrower.rest.width, super::LISTING_WIDTH);
         // A page of one pane gives way to a panel at its narrowest.
-        let small = size(px(1000.), px(800.));
+        let small = frame(1000., 800.);
         let page = Some(super::MAIN_WIDTH);
         let layout = Layout::new(small, 280., panels, true, false, page, None);
         assert_eq!(layout.split(Surface::Tools).unwrap().extent, 360.);
