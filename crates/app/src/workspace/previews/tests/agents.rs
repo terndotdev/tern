@@ -17,7 +17,7 @@ use tern_protocol::preview_automation::{
 };
 
 use super::*;
-use crate::state::TabChange;
+use crate::state::{Input, TabChange};
 use crate::workspace::events::Incoming;
 use crate::workspace::test_support::{SERVER, thread};
 
@@ -598,7 +598,7 @@ fn paired_again_in_scratch(cx: &mut TestAppContext) {
     let (backend, calls) = Backend::record_calls();
     workspace.update(cx, |this, cx| {
         let shell = this.shell().clone();
-        this.leave_server(cx);
+        this.take(Input::ServerLeft, cx);
         this.add_server(&key(SERVER), backend, shell, cx);
         this.switch_to(&key(SERVER), cx);
     });

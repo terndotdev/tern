@@ -494,6 +494,7 @@ impl Workspace {
                 self.fail((sidebar_text(cx).title_failed)(reason.as_deref()), cx);
             }
             Effect::Moved => self.follow_selection(cx),
+            Effect::ServerCame => self.server_came(cx),
             Effect::DeviceListShown => self.device_list_shown(cx),
             Effect::PanelCame(came) => self.panel_came(came, cx),
             Effect::PanelTaken { project, thread } => self.panel_taken(project, thread, cx),

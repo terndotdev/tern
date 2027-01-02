@@ -302,9 +302,11 @@ pub enum Input {
     /// The window no longer follows the server. If it was on screen, the one after
     /// it is.
     ServerDropped(ServerKey),
-    /// The window works on this server now.
+    /// The window works on this server now, once it let go of the one before.
     ServerShown(ServerKey),
-    /// The window lets go of the server on screen.
+    /// The window lets go of the server on screen, and of the thread there. It comes before
+    /// that server is dropped or paired again: what was typed in its files is written over
+    /// the connection that is still there.
     ServerLeft,
     Linked {
         server: ServerId,
@@ -724,6 +726,9 @@ pub enum Effect {
     /// The window is on another thread, a new one or none. The conversation, the panel and
     /// all else that shows what is of it follow.
     Moved,
+    /// The window is on another server, or on none as the last one went. What shows of a
+    /// server with no thread follows.
+    ServerCame,
     /// Another panel is on screen now.
     PanelCame(PanelCame),
     /// The panel of the new thread in this project is the thread's now that it became.
@@ -1214,6 +1219,7 @@ impl State {
                 self.servers.remove(&key);
                 if was_on_screen {
                     self.search_messages(now);
+                    out.effects.push(Effect::ServerCame);
                 }
                 self.close_without_servers();
                 self.drop_install(&key);
@@ -1221,12 +1227,16 @@ impl State {
                 return out;
             }
             Input::ServerShown(key) => {
+                let mut out = Out::nothing();
                 self.servers.activate(&key);
                 self.note_stashes_may_show();
                 self.search_messages(now);
+                out.effects.push(Effect::ServerCame);
+                return out;
             }
             Input::ServerLeft => {
                 let mut out = Out::nothing();
+                self.select(None, now, &mut out);
                 self.save_all_left(now, &mut out);
                 // No tab shows a file now.
                 self.window.file_saves_mut().forget_all();

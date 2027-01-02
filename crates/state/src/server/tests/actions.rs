@@ -86,6 +86,7 @@ fn effects(out: Out) -> Vec<String> {
         Effect::Tell(_)
         | Effect::NoProjectRefused(_)
         | Effect::Moved
+        | Effect::ServerCame
         | Effect::PanelCame(_)
         | Effect::PanelTaken { .. }
         | Effect::TreesMoved

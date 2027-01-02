@@ -607,7 +607,7 @@ impl Workspace {
         };
         if self.servers().is_active(&key) {
             // Paired again: what the old session showed goes with it.
-            self.leave_server(cx);
+            self.take(Input::ServerLeft, cx);
         }
         tern_devices::server::follow_state(&backend, Sink::new(&to, Incoming::Device));
         #[cfg(target_os = "macos")]
@@ -658,27 +658,19 @@ impl Workspace {
 
     /// Makes `key` the server the window works on.
     pub(super) fn switch_to(&mut self, key: &ServerKey, cx: &mut Context<Self>) {
-        self.leave_server(cx);
+        self.take(Input::ServerLeft, cx);
         if self.servers().contains(key) {
             self.take(Input::ServerShown(key.clone()), cx);
             saved::set_active(key.origin());
         }
-        self.enter_server(cx);
     }
 
-    /// Lets go of what the window shows of the active server, whose ids mean
-    /// nothing to another.
-    fn leave_server(&mut self, cx: &mut Context<Self>) {
-        self.select(None, cx);
-        self.take(Input::ServerLeft, cx);
-    }
-
-    /// Shows what the active server sent.
-    fn enter_server(&mut self, cx: &mut Context<Self>) {
+    /// Has the rest of the window follow as it came to another server
+    /// ([`Effect::ServerCame`](state::Effect)).
+    fn server_came(&mut self, cx: &mut Context<Self>) {
         self.apply_config(cx);
         self.sync_project_search(cx);
         self.show_workflows_anew(cx);
-        cx.notify();
     }
 
     /// Takes in what the active server can run.
@@ -695,7 +687,7 @@ impl Workspace {
     fn drop_server(&mut self, key: &ServerKey, cx: &mut Context<Self>) {
         let active = self.servers().is_active(key);
         if active {
-            self.leave_server(cx);
+            self.take(Input::ServerLeft, cx);
         }
         // Its backend and events go with it, which stops its thread once a file that is
         // being written is. Edits that are not saved then are told of.
@@ -703,11 +695,8 @@ impl Workspace {
         // The Usage page no longer lists it.
         self.refresh_usage(key, cx);
         alerts::dismiss(&[DismissToasts::Server(key.0.clone())], cx);
-        if active {
-            if let Some(next) = self.servers().active_key() {
-                saved::set_active(next.origin());
-            }
-            self.enter_server(cx);
+        if active && let Some(next) = self.servers().active_key() {
+            saved::set_active(next.origin());
         }
         self.sync_node_lock(cx);
         cx.notify();
