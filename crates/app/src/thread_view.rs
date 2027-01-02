@@ -41,7 +41,7 @@ use tern_conversation_view::text::t;
 use tern_preview_view::pages::Pages;
 use tern_ui::text;
 
-pub use tern_composer_view::catalog::{CatalogSource, CommandCatalog};
+pub use tern_composer_view::catalog::CommandCatalog;
 use tern_conversation_view::blank::{self, Blank};
 use tern_conversation_view::changes as changes_card;
 use tern_conversation_view::conversation::{self, Conversation, finding};
@@ -60,6 +60,7 @@ mod attach;
 mod composer;
 mod composer_history;
 mod composer_menu;
+pub mod controls;
 mod find;
 mod image_host;
 mod limit_recovery;
@@ -125,9 +126,7 @@ pub struct ThreadView {
     /// Remeasures the rows when the column changes, and rebuilds them when
     /// the hidden notices do.
     _prefs: Subscription,
-    /// Draws the composer's mode and model controls, which the workspace
-    /// keeps.
-    composer_controls: Option<ComposerControls>,
+    controls: controls::Given,
     /// The `@`, `/` and `$` menu over the composer.
     mention_menu: menu::Menu,
     /// Redraws the MCP notices when a sign-in moves on.
@@ -152,21 +151,6 @@ pub struct ThreadView {
 pub(crate) fn column_width(cx: &App) -> Option<Pixels> {
     let prefs = prefs::get(cx);
     prefs.chat_width.max_width(prefs.text_size.pixels()).map(px)
-}
-
-/// Draws the composer's controls that the workspace keeps.
-pub type ComposerControls = Rc<dyn Fn(&mut App) -> ComposerParts>;
-
-/// The controls the workspace draws in the composer, each missing when
-/// there is no thread or new thread to set it for.
-#[derive(Default)]
-pub struct ComposerParts {
-    /// The permission mode, on the left.
-    pub mode: Option<AnyElement>,
-    /// The model and its effort, on the right.
-    pub model: Option<AnyElement>,
-    /// Why the provider the composer sends to cannot run, above the card.
-    pub notice: Option<AnyElement>,
 }
 
 /// What the view asks of the workspace.
@@ -371,7 +355,7 @@ impl ThreadView {
             card_room: px(0.),
             above: px(0.),
             _prefs: prefs_changes,
-            composer_controls: None,
+            controls: controls::Given::default(),
             mention_menu,
             _mcp_sign_ins: mcp_sign_ins,
             viewer: None,
@@ -414,10 +398,6 @@ impl ThreadView {
             return None;
         }
         thread.projection.as_ref().filter(|p| &p.thread.id == id)
-    }
-
-    pub fn set_composer_controls(&mut self, controls: ComposerControls) {
-        self.composer_controls = Some(controls);
     }
 
     /// Shows tern's text in `locale`, rebuilding what was built in another.

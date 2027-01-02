@@ -103,7 +103,7 @@ APP_FIELDS = {
         "door",
     },
     # What the state gives it to draw, until it is drawn from a value alone.
-    "ThreadView": {"talk"},
+    "ThreadView": {"talk", "controls"},
     "SettingsPage": {
         "focus_handle",
         "search",

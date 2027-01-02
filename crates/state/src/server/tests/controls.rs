@@ -3,7 +3,8 @@
 use tern_protocol::ids::ThreadId;
 use tern_providers::controls::{Controls, Refresh};
 
-use super::super::super::Picker;
+use super::super::super::{Picker, TabChange};
+use super::beside::{listing, select, side_chat, subagent};
 use super::*;
 
 /// A window on a server with the thread `a`, whose provider is in `status`.
@@ -26,9 +27,10 @@ fn window(status: &str) -> (Window, ServerId) {
 
 impl Window {
     fn controls(&self) -> Controls {
-        let (place, controls) = self.state.shown().controls.unwrap();
-        assert_eq!(place, self.state.place());
-        controls
+        let [main, _] = self.state.shown().controls;
+        let shown = main.unwrap();
+        assert_eq!(shown.place, self.state.place());
+        shown.controls
     }
 }
 
@@ -36,7 +38,7 @@ impl Window {
 fn the_controls_show_what_is_on_screen_runs_on() {
     let (mut window, server) = window("ready");
     assert!(
-        window.state.shown().controls.is_none(),
+        window.state.shown().controls[0].is_none(),
         "nothing is on screen"
     );
     for (goes, in_mode) in [
@@ -78,6 +80,59 @@ fn a_provider_that_cannot_run_is_said_above_the_composer_with_how_its_check_goes
     assert_eq!(refresh(&window), Some(Refresh::Checking));
     window.take(Input::ProvidersChecked(Ok(())));
     assert_eq!(refresh(&window), Some(Refresh::Ready));
+}
+
+#[test]
+fn the_menus_offer_what_the_provider_has_in_the_folder_on_screen() {
+    let (mut window, server) = window("ready");
+    // Each provider has a command everywhere, and another one in the folder `/here`.
+    let config = |everywhere: &str| {
+        let provider = |id: &str, everywhere: &str| {
+            json!({
+                "instanceId": id, "driver": "codex", "enabled": true, "installed": true,
+                "status": "ready", "models": [], "slashCommands": [{ "name": everywhere }],
+                "workspaceSnapshots": [{
+                    "cwd": "/here", "slashCommands": [{ "name": "here" }], "skills": [],
+                }],
+            })
+        };
+        json!({ "providers": [provider("codex", everywhere), provider("other", "theirs")] })
+    };
+    // The names of the commands in the main composer and in the one beside it.
+    let offers = |window: &Window| {
+        window.state.shown().commands.map(|of| {
+            let commands = window.state.catalog(&of?)?.commands;
+            let names = commands.iter().map(|command| command.name.clone());
+            Some(names.collect::<Vec<_>>().join(", "))
+        })
+    };
+    let both = |main: &str, beside: &str| [main, beside].map(|name| Some(name.to_owned()));
+    let mut threads = listing(&[("a", "/here"), ("b", "/there"), ("child", "/there")]);
+    threads["snapshot"]["threads"][2]["modelSelection"]["instanceId"] = json!("other");
+    window.shell(server, threads);
+    window.config(server, config("first"));
+    assert_eq!(offers(&window), [None, None], "nothing is on screen");
+
+    window.take(select("a"));
+    assert_eq!(offers(&window), both("here", "here"));
+    window.take(select("b"));
+    assert_eq!(offers(&window), both("first", "first"));
+    // Another config is a reason to read them again, and nothing else of the server is.
+    let before = window.state.shown().commands;
+    window.take(Input::CheckProviders(None));
+    assert_eq!(before, window.state.shown().commands);
+    window.config(server, config("second"));
+    assert_ne!(before, window.state.shown().commands);
+    assert_eq!(offers(&window), both("second", "second"));
+
+    // Beside it a subagent has the commands of its own provider, and a side chat those of
+    // the thread.
+    window.tab(TabChange::Open(subagent("child")));
+    assert_eq!(offers(&window), both("second", "theirs"));
+    window.take(side_chat("b", "a"));
+    assert_eq!(offers(&window), both("second", "second"));
+    window.config(server, json!({ "providers": [] }));
+    assert_eq!(offers(&window), [None, None]);
 }
 
 #[test]

@@ -530,11 +530,16 @@ impl Server {
         registrations.map(|(instance, registration)| (instance, registration.id))
     }
 
+    /// Another value whenever its config may be another.
+    pub(super) fn config_as_of(&self) -> Unique {
+        self.config.revision()
+    }
+
     pub(super) fn providers_as_of(&self) -> ProvidersAsOf {
         ProvidersAsOf {
             server: self.id,
             connection: self.connected.as_ref().map(Connected::id),
-            config: self.config.revision(),
+            config: self.config_as_of(),
             setup: self.provider_setup.revision(),
             checked: self.checked.revision(),
         }

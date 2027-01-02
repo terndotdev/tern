@@ -126,7 +126,10 @@ fn controls_in_scratch(cx: &mut TestAppContext) {
                 Some(Target::Thread(id("one")))
             );
             // The main view's still change the thread.
-            assert_eq!(this.settings_target(), Some(Target::Thread(id("a"))));
+            assert_eq!(
+                this.settings_target_in(Pane::Main),
+                Some(Target::Thread(id("a")))
+            );
             let other = this
                 .state
                 .models()

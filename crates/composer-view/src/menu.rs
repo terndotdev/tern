@@ -15,12 +15,14 @@ use gpui_kit::component::input::{Enter, Escape, IndentInline, MoveDown, MoveUp, 
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tern_composer::composer_menu::{self, CommandAction, CommandItem, Place, Trigger, TriggerKind};
+use tern_composer::composer_menu::{
+    self, Catalog, CommandAction, CommandItem, Place, Trigger, TriggerKind,
+};
 use tern_core::file_picker::{self, FileMatch};
 use tern_protocol::project::{ProjectEntry, SearchEntriesResult};
 use tern_ui::look::{self, Lucide};
 
-use crate::catalog::{CatalogSource, CommandCatalog};
+use crate::catalog::CommandCatalog;
 use crate::chips;
 use crate::text::t;
 
@@ -81,8 +83,8 @@ pub trait Host: Sized + 'static {
 pub struct Menu {
     /// The composer's text.
     field: Entity<TextareaState>,
-    /// Reads the provider's commands and skills.
-    catalog: Option<CatalogSource>,
+    /// The provider's commands and skills.
+    catalog: CommandCatalog,
     state: State,
 }
 
@@ -111,14 +113,14 @@ impl Menu {
     pub fn new(field: Entity<TextareaState>) -> Self {
         Self {
             field,
-            catalog: None,
+            catalog: CommandCatalog::default(),
             state: State::default(),
         }
     }
 
-    /// Reads the provider's commands and skills from `source` from now on.
-    pub fn set_catalog(&mut self, source: CatalogSource) {
-        self.catalog = Some(source);
+    /// Offers the provider's commands and skills in `catalog` from now on.
+    pub fn offer(&mut self, catalog: CommandCatalog) {
+        self.catalog = catalog;
     }
 
     /// Forgets the files found, which belong to the folder on screen.
@@ -140,11 +142,9 @@ impl Menu {
         asked
     }
 
-    fn commands(&self, cx: &mut App) -> CommandCatalog {
-        self.catalog
-            .as_ref()
-            .map(|source| source(cx))
-            .unwrap_or_default()
+    fn catalog(&self) -> Catalog<'_> {
+        let CommandCatalog { commands, skills } = &self.catalog;
+        Catalog { commands, skills }
     }
 
     /// Why the file list is empty.
@@ -234,7 +234,7 @@ pub fn sync<V: Host>(view: &mut V, window: &Window, cx: &mut Context<V>) {
 }
 
 /// The rows the menu lists for `trigger`.
-fn rows<V: Host>(view: &V, trigger: &Trigger, cx: &mut App) -> Vec<Row> {
+fn rows<V: Host>(view: &V, trigger: &Trigger, cx: &App) -> Vec<Row> {
     let menu = view.menu();
     match trigger.kind {
         TriggerKind::Path => {
@@ -249,7 +249,6 @@ fn rows<V: Host>(view: &V, trigger: &Trigger, cx: &mut App) -> Vec<Row> {
                 .collect()
         }
         TriggerKind::Command => {
-            let catalog = menu.commands(cx);
             let text = menu.field.read(cx).value();
             let scope = view.menu_scope(cx);
             let place = Place {
@@ -261,24 +260,15 @@ fn rows<V: Host>(view: &V, trigger: &Trigger, cx: &mut App) -> Vec<Row> {
                     [t.side_command, t.btw_command]
                 }),
             };
-            let catalog = composer_menu::Catalog {
-                commands: &catalog.commands,
-                skills: &catalog.skills,
-            };
-            composer_menu::commands(catalog, place, t(cx).model_command, &trigger.query)
+            composer_menu::commands(menu.catalog(), place, t(cx).model_command, &trigger.query)
                 .into_iter()
                 .take(MAX_ROWS)
                 .map(Row::Command)
                 .collect()
         }
         TriggerKind::Skill => {
-            let catalog = menu.commands(cx);
             let t = t(cx);
-            let catalog = composer_menu::Catalog {
-                commands: &catalog.commands,
-                skills: &catalog.skills,
-            };
-            composer_menu::skills(catalog, &trigger.query)
+            composer_menu::skills(menu.catalog(), &trigger.query)
                 .into_iter()
                 .take(MAX_ROWS)
                 .map(|skill| {

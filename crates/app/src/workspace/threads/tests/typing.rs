@@ -24,6 +24,7 @@ use crate::thread_view::ThreadView;
 mod answers;
 mod composing;
 mod drafts;
+mod drawing;
 mod messages;
 mod streams;
 

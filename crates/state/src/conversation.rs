@@ -1,12 +1,12 @@
 //! What the main conversation and the controls of its composer are given of what the window
 //! knows.
 
-use tern_composer::command::Settings;
+use tern_composer::composer_menu::{self, Catalog};
+use tern_core::Unique;
 use tern_providers::controls::{Controls, Refresh};
 use tern_providers::models::Models;
 
-use super::place::Place;
-use super::{Server, State};
+use super::{Pane, PlaceId, Server, State, Target};
 
 /// The items of its thread are not here: they go from the server straight to the view.
 #[derive(Debug, PartialEq)]
@@ -19,6 +19,24 @@ pub struct Conversation {
     pub offers_no_project: bool,
 }
 
+/// What the controls of a composer show and change.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShownControls {
+    /// Another place has others, though they show the same.
+    pub place: PlaceId,
+    pub target: Target,
+    pub controls: Controls,
+}
+
+/// Which commands and skills the menu of a composer offers: those of a provider in a folder, as
+/// of a config of its server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandsOf {
+    config: Unique,
+    instance: String,
+    folder: Option<String>,
+}
+
 impl State {
     pub(super) fn conversation(&self) -> Conversation {
         let server = self.servers.active();
@@ -29,22 +47,40 @@ impl State {
         }
     }
 
-    /// What the controls of the main composer show, where it has anything to send to.
-    pub fn controls(&self) -> Option<Controls> {
-        let (settings, is_new) = match self.on_screen.place() {
-            Place::Nothing => return None,
-            Place::Thread(on) => (self.settings_of(on.id()), false),
-            Place::Draft(draft) => {
-                let settings = self.settings_of_new(draft.project(), draft.chosen());
-                (settings, true)
+    /// What the controls of the composer in `pane` change, where it has any.
+    pub fn target(&self, pane: Pane) -> Option<Target> {
+        match pane {
+            Pane::Main => {
+                let draft = self.draft().cloned().map(Target::Draft);
+                draft.or_else(|| self.selected().cloned().map(Target::Thread))
             }
-        };
-        Some(self.controls_of(settings.as_ref(), is_new))
+            Pane::Beside => self.beside_target(),
+        }
     }
 
-    /// What the controls of a composer show that sends to a thread with these `settings`,
-    /// or to one that starts with its first message.
-    pub fn controls_of(&self, settings: Option<&Settings>, is_new: bool) -> Controls {
+    /// What those controls show.
+    pub fn controls(&self, pane: Pane) -> Option<Controls> {
+        Some(self.controls_for(&self.target(pane)?))
+    }
+
+    /// Those of both composers.
+    pub(super) fn shown_controls(&self) -> [Option<ShownControls>; 2] {
+        [Pane::Main, Pane::Beside].map(|pane| {
+            let target = self.target(pane)?;
+            Some(ShownControls {
+                place: self.place(),
+                controls: self.controls_for(&target),
+                target,
+            })
+        })
+    }
+
+    fn controls_for(&self, target: &Target) -> Controls {
+        let settings = self.settings_for(target);
+        let is_new = match target {
+            Target::Thread(_) => false,
+            Target::Draft(_) | Target::NewSubagent(_) => true,
+        };
         let refresh = match (self.servers.active(), self.checks_providers()) {
             (None, _) => Refresh::Disconnected,
             (Some(_), true) => Refresh::Checking,
@@ -52,9 +88,37 @@ impl State {
         };
         let models = self.servers.active().and_then(Server::models);
         match models {
-            Some(models) => models.controls(settings, is_new, refresh),
-            None => Models::default().controls(settings, is_new, refresh),
+            Some(models) => models.controls(settings.as_ref(), is_new, refresh),
+            None => Models::default().controls(settings.as_ref(), is_new, refresh),
         }
+    }
+
+    /// The folder of the thread on screen, or of the project that the new thread there is for.
+    pub fn composer_folder(&self) -> Option<&str> {
+        self.selected_folder().or_else(|| self.draft_root())
+    }
+
+    /// What the menus of both composers offer, whose controls show this. A side chat has no
+    /// controls, and goes on with the provider of its thread.
+    pub(super) fn commands(
+        &self,
+        controls: &[Option<ShownControls>; 2],
+    ) -> [Option<CommandsOf>; 2] {
+        let [main, beside] = controls;
+        [main.as_ref(), beside.as_ref().or(main.as_ref())].map(|shown| {
+            Some(CommandsOf {
+                config: self.servers.active()?.config_as_of(),
+                instance: shown?.controls.instance()?.to_owned(),
+                folder: self.composer_folder().map(str::to_owned),
+            })
+        })
+    }
+
+    /// The commands and skills that `of` names, while the server lists the provider.
+    pub fn catalog(&self, of: &CommandsOf) -> Option<Catalog<'_>> {
+        let mut providers = self.servers.active()?.config()?.providers.iter();
+        let provider = providers.find(|provider| provider.instance_id == of.instance)?;
+        Some(composer_menu::catalog(provider, of.folder.as_deref()))
     }
 
     /// Only a provider that says so cannot.

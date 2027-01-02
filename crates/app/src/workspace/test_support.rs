@@ -1,6 +1,9 @@
 //! What workspace tests share: a process of their own ([`run_in_scratch`]), and a
 //! window with a fake server.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::component::Root;
 use gpui_kit::{App, AppContext as _, Context, Entity, TestAppContext, VisualTestContext, Window};
 use jiff::Timestamp;
@@ -388,6 +391,19 @@ pub(super) fn tell_devices(
         this.take_in(this.id_of(&ServerKey(SERVER.into())), event, cx)
     });
     cx.run_until_parked();
+}
+
+/// Counts how often `entity` is to be drawn again.
+pub(super) fn draws<T: 'static>(entity: &Entity<T>, cx: &mut VisualTestContext) -> Rc<Cell<u32>> {
+    let draws = Rc::new(Cell::new(0));
+    let count = draws.clone();
+    cx.update(|_, cx| {
+        cx.observe(entity, move |_, _| count.set(count.get() + 1))
+            .detach();
+    });
+    cx.run_until_parked();
+    draws.set(0);
+    draws
 }
 
 /// Has the server send the thread `id`, with an answer for each of `texts`.

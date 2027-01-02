@@ -1,8 +1,6 @@
 //! What the window draws as inputs and events come in, and how the state and the
 //! code that has not moved to it share one event.
 
-use std::cell::Cell;
-use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
@@ -23,7 +21,7 @@ use crate::state::{Counts, Input};
 use crate::workspace::Workspace;
 use crate::workspace::events::Incoming;
 use crate::workspace::test_support::{
-    self, SERVER, follow_channel, open_window, receive_workflows, thread,
+    self, SERVER, draws, follow_channel, open_window, receive_workflows, thread,
 };
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -37,19 +35,6 @@ fn run(test: &str) {
 
 fn id(id: &str) -> ThreadId {
     ThreadId(id.into())
-}
-
-/// Counts how often `entity` is to be drawn again.
-fn draws<T: 'static>(entity: &Entity<T>, cx: &mut VisualTestContext) -> Rc<Cell<u32>> {
-    let draws = Rc::new(Cell::new(0));
-    let count = draws.clone();
-    cx.update(|_, cx| {
-        cx.observe(entity, move |_, _| count.set(count.get() + 1))
-            .detach();
-    });
-    cx.run_until_parked();
-    draws.set(0);
-    draws
 }
 
 /// Goes on by `seconds`, one at a time.

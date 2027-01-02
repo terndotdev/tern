@@ -5,9 +5,8 @@ use tern_composer::command::Settings;
 use tern_core::panel::PanelTab;
 use tern_protocol::ids::{ProjectId, ThreadId};
 use tern_protocol::shell::ThreadShell;
-use tern_providers::controls::Controls;
 
-use super::{Effect, Out, PlaceId, State};
+use super::{Effect, Out, State};
 
 /// What shows beside.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,23 +110,12 @@ impl State {
 
     /// What the controls of the composer beside change. A side chat keeps what it was
     /// forked with.
-    pub fn beside_target(&self) -> Option<Target> {
+    pub(super) fn beside_target(&self) -> Option<Target> {
         match (self.on_screen.beside(), self.beside_tab()?) {
             (Beside::Thread(child), PanelTab::Subagent(_)) => Some(Target::Thread(child.clone())),
             (Beside::NewSubagent(parent), _) => Some(Target::NewSubagent(parent.clone())),
             (Beside::Thread(_) | Beside::Nothing, _) => None,
         }
-    }
-
-    /// What those controls show, and the place that is of.
-    pub(super) fn beside_controls(&self) -> Option<(PlaceId, Target, Controls)> {
-        let target = self.beside_target()?;
-        let is_new = match target {
-            Target::Thread(_) => false,
-            Target::Draft(_) | Target::NewSubagent(_) => true,
-        };
-        let controls = self.controls_of(self.settings_for(&target).as_ref(), is_new);
-        Some((self.place(), target, controls))
     }
 
     /// What `target` runs on, or starts on: a new subagent as a new thread in the project of
