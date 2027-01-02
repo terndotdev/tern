@@ -100,7 +100,7 @@ SERVER = "tern-server"
 # What common-wasm builds for a browser, each with the crates under it: tern-web,
 # which a page loads, tern-mermaid, which one will load with its first diagram, and
 # what tern-web does not use until its pages are there.
-BROWSER = ("tern-web", "tern-mermaid", "tern-listings")
+BROWSER = ("tern-web", "tern-mermaid", "tern-listings", "tern-explorer", "tern-search")
 # The one of them that the web client runs on.
 PAGE = "tern-web"
 

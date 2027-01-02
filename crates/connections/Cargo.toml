@@ -27,8 +27,9 @@ uuid.workspace = true
 tokio.workspace = true
 ureq.workspace = true
 
-# Tests play a server on another computer, behind TLS.
-[dev-dependencies]
+# Tests play a server on another computer, behind TLS, which a browser's build
+# of the other tests does without.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 base64.workspace = true
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 tern-backend.workspace = true

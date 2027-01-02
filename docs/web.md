@@ -441,7 +441,9 @@ under it build for `wasm32-unknown-unknown`, and the client runs on that build
 ([The boundary](#the-boundary)).
 `tern-listings`, the rules of the Pull Requests and Issues pages, builds for it
 too, ahead of the pages that will use it
-([#1905](https://github.com/terndotdev/tern/issues/1905)), and so does `tern-mermaid`, as
+([#1905](https://github.com/terndotdev/tern/issues/1905)), as do `tern-search`
+([#1902](https://github.com/terndotdev/tern/issues/1902)) and `tern-explorer`
+([#1904](https://github.com/terndotdev/tern/issues/1904)), and so does `tern-mermaid`, as
 [a module of its own](#mermaid-diagrams).
 
 What a browser cannot run is left out of it by
@@ -452,8 +454,8 @@ rule stands in by an empty one:
   `cli`), and all of `tern-backend`. A page has its own WebSocket.
 - what sends the calls of `tern-scheduled` to a server. What is to be asked, and
   what its answer means, is there.
-- starting and pairing with a server, Node and the saved servers
-  (`tern-connections`)
+- starting and pairing with a server, with the words for why pairing failed, Node
+  and the saved servers (`tern-connections`)
 - the emulated terminal and its streams (`tern-terminal`), the streams of
   devices (`tern-devices`), and the local `git` (`tern-git`)
 - the web view of the browser preview with what it opens, and the file its
@@ -463,16 +465,18 @@ rule stands in by an empty one:
   (`tern-thread-panel`)
 
 `tern-state` uses none of these. Its tests and those of `tern-web`, `tern-mermaid`,
-`tern-listings`, `tern-scheduled` and `tern-usage` pass in the browser's build as
-they do natively, and [CI](ci.md#jobs) runs them there. Only the tests of
-`tern-scheduled` that play a server on a real socket stay native. To run them
-here, with `wasm-bindgen` of the version in `Cargo.lock`:
+`tern-listings`, `tern-scheduled`, `tern-usage`, `tern-connections`,
+`tern-explorer`, `tern-search` and `tern-terminal` pass in the browser's build as
+they do natively, and [CI](ci.md#jobs) runs them there. Only the tests of what is
+left out above stay native, and those that play a server on a real socket. To run
+them here, with `wasm-bindgen` of the version in `Cargo.lock`:
 
 ```sh
 rustup target add wasm32-unknown-unknown
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER="node $PWD/scripts/wasm-test-runner.mjs"
 WASM_BINDGEN=<path> cargo test -p tern-state -p tern-web -p tern-mermaid -p tern-listings \
-  -p tern-scheduled -p tern-usage --lib --target wasm32-unknown-unknown
+  -p tern-scheduled -p tern-usage -p tern-connections -p tern-explorer \
+  -p tern-search -p tern-terminal --lib --target wasm32-unknown-unknown
 ```
 
 `std::time::Instant::now()` panics in a browser, so the shared crates take
@@ -514,11 +518,12 @@ changed, and draws those in sight.
   as well, so a new event is answered once.
 - **A page is on no computer of tern's.** `Launch::computer` is `None`, so no server counts as
   on it, not even one at a loopback address, and there are no Claude accounts.
-- **Words** of the sidebar are in `tern_sidebar::text` ([Text](l10n.md)). What a row says
-  comes worded with the row, and the few words that stand by themselves as `Words`. What only
-  the web client says, such as how to install it, is in `web/src/status.ts`, the words of
-  a terminal are in `web/src/terminal/text.ts`, and those of the editor and of a diff in
-  `web/src/editor/text.ts`.
+- **Words** of the sidebar are in `tern_sidebar::text`, and those of the conversation, the
+  terminal, the servers, search and the Files tab are ready in their crates' `text`
+  ([Text](l10n.md)). What a row says comes worded with the row, and the few words that stand
+  by themselves as `Words`. What only the web client says, such as how to install it, is in
+  `web/src/status.ts`, of its terminal in `web/src/terminal/text.ts`, and of its editor and
+  its diff in `web/src/editor/text.ts`.
 
 ### When the module panics
 
