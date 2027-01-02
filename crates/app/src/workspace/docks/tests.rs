@@ -741,7 +741,7 @@ fn place_in_scratch(cx: &mut TestAppContext) {
     let scroller = workspace.update(cx, |this, cx| {
         let paragraph = "A paragraph that wraps in a narrow column. ".repeat(6) + "\n\n";
         answer(this, "a", &vec![paragraph.repeat(30); 5], cx);
-        this.stage.conversations.main.read(cx).scroller().clone()
+        this.stage.conversations.main.read(cx).scroller(cx).clone()
     });
     draw(cx);
     let column = |cx: &mut VisualTestContext| scroller.read_with(cx, |state, _| state.row_width());

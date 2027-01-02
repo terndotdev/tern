@@ -70,11 +70,14 @@ fn thread(
 #[gpui_kit::test]
 fn long_queued_rows_follow_the_tail_and_leave_room_to_read_history(cx: &mut TestAppContext) {
     let (view, cx) = thread(cx, history(28), 4);
-    let (scroller, footer) = view.read_with(cx, |view, _| {
-        assert!(matches!(view.conversation.rows().last(), Some(Row::Queue)));
+    let (scroller, footer) = view.read_with(cx, |view, cx| {
+        assert!(matches!(
+            view.conversation.read(cx).rows().last(),
+            Some(Row::Queue)
+        ));
         (
-            view.conversation.scroller().clone(),
-            view.conversation.rows().len() - 1,
+            view.scroller(cx).clone(),
+            view.conversation.read(cx).rows().len() - 1,
         )
     });
     scroller.read_with(cx, |state, _| {
@@ -178,7 +181,7 @@ fn a_long_server_message_can_expand_and_collapse_again(cx: &mut TestAppContext) 
     history[1]["item"]["createdBy"] = json!("agent");
     history[1]["item"]["creationSource"] = json!("server");
     let (view, cx) = thread(cx, history, 0);
-    let scroller = view.read_with(cx, |view, _| view.conversation.scroller().clone());
+    let scroller = view.read_with(cx, |view, cx| view.scroller(cx).clone());
     let bounds = |cx: &mut VisualTestContext, index| {
         scroller.read_with(cx, |state, _| state.item_bounds(index).unwrap())
     };

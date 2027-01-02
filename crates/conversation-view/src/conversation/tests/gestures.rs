@@ -12,7 +12,7 @@ use tern_ui::scroller::ScrollerState;
 use super::super::rail::GRACE;
 use super::super::rail::gesture::{PAUSE, QUESTION};
 use super::{
-    View, asked_for, click_mark, marks, older, rail_and_rows, reading, receive_with, rest_on,
+    View, asked_for, click_mark, marks, older, rail_and_rows, read, reading, receive_with, rest_on,
     turns, whole_rail,
 };
 
@@ -69,7 +69,8 @@ fn scroll(
     to: impl FnOnce(&mut ScrollerState, &mut Context<ScrollerState>),
 ) {
     view.update(cx, |view, cx| {
-        view.conversation.scroller.update(cx, to);
+        let scroller = view.conversation.read(cx).scroller.clone();
+        scroller.update(cx, to);
         cx.notify();
     });
     cx.run_until_parked();
@@ -78,7 +79,12 @@ fn scroll(
 /// The row at the top of the conversation, and how far into it the reader is.
 fn top(view: &Entity<View>, cx: &mut VisualTestContext) -> (usize, Pixels) {
     view.read_with(cx, |view, cx| {
-        let top = view.conversation.scroller.read(cx).logical_scroll_top();
+        let top = view
+            .conversation
+            .read(cx)
+            .scroller
+            .read(cx)
+            .logical_scroll_top();
         (top.item_ix, top.offset_in_item)
     })
 }
@@ -313,7 +319,10 @@ fn a_gesture_waits_with_the_card_for_a_page_that_is_late(cx: &mut TestAppContext
     assert_eq!(asked_for(&view, cx), ["c1", "c2"]);
     assert_eq!(reading(&view, cx), ("q10".into(), px(0.)));
     assert!(shows(10, cx));
-    assert!(view.read_with(cx, |v, _| v.conversation.thread.older_error().is_some()));
+    assert!(read(&view, cx, |this, _| this
+        .thread
+        .older_error()
+        .is_some()));
 }
 
 #[gpui_kit::test]

@@ -133,14 +133,35 @@ fn latest_run_thread(task: &ScheduledTask, cx: &App) -> Option<ThreadId> {
 
 /// The title of `thread` on the server on screen, when the sidebar holds it.
 pub fn thread_title(thread: &ThreadId, cx: &App) -> Option<String> {
-    workspace(cx)?
-        .read(cx)
-        .shell()
-        .threads
-        .iter()
-        .find(|row| &row.id == thread)
-        .map(|row| workflows::shown_title(row, cx).trim().to_owned())
-        .filter(|title| !title.is_empty())
+    workspace(cx)?.read(cx).title_of(thread, cx)
+}
+
+impl Workspace {
+    /// The same, for the window itself.
+    fn title_of(&self, thread: &ThreadId, cx: &App) -> Option<String> {
+        let row = self.servers().active()?.thread(thread)?;
+        let title = workflows::shown_title(row, cx).trim().to_owned();
+        (!title.is_empty()).then_some(title)
+    }
+
+    /// Has the conversations drawn again that name a thread whose title is another by now. A
+    /// title goes by the server's row and by the language, and for another one of that they are
+    /// drawn again anyway. So none is looked up while the rows are the same.
+    pub(super) fn follow_titles(&self, cx: &mut Context<Self>) {
+        let Some(rows) = self.servers().active().map(state::Server::rows_revision) else {
+            return;
+        };
+        for view in self.stage.conversations.views() {
+            let conversation = view.read(cx).conversation().clone();
+            let named = conversation.read(cx).named_threads(rows);
+            let titles: Vec<_> = named.map(|thread| self.title_of(thread, cx)).collect();
+            if !titles.is_empty() {
+                conversation.update(cx, |conversation, cx| {
+                    conversation.titles_are(titles, rows, cx);
+                });
+            }
+        }
+    }
 }
 
 /// Leaves the settings for `thread`.

@@ -1,27 +1,26 @@
 use std::ops::Range;
+use std::sync::{Arc, Mutex};
 
 // Named, not globbed: a glob brings in the kit's `test` macro in place of the
 // built-in one its expansion uses.
 use gpui_kit::{
-    App, Bounds, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Point, Rems, Render, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, rems, size,
+    App, AppContext as _, Bounds, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Point, Render, ScrollDelta, ScrollEvent,
+    StatefulInteractiveElement as _, Styled as _, TestAppContext, VisualTestContext, Window, div,
+    point, px, size,
 };
 use serde_json::{Value, json};
-use tern_l10n::Locale;
-use tern_protocol::ids::{MessageId, TurnItemId};
+use tern_core::Unique;
+use tern_protocol::ids::{MessageId, ThreadId};
 use tern_protocol::thread::{ProjectedTurnItem, ThreadHistoryPage};
-use tern_ui::scroller::Scroller;
+use tern_ui::Sends;
+use tern_ui::scroller::{Scroller, ScrollerState};
 
 use super::rail::{GRACE, REST};
-use super::{Conversation, Given, Host, Look, finding, older_page, toggle_step};
+use super::{Ask, Conversation, Fetch, Look, Setup, finding, older_page, toggle_step};
 use crate::find::Find;
-use crate::images::{ImageHost, Images, SentImages};
-use crate::rewind_dialog::Rewind;
-use crate::rows::GUTTER;
 use crate::steps::Need;
 use crate::testing::{self, USES};
-use crate::{chip_text, user_messages};
 
 mod gestures;
 mod pointing;
@@ -32,67 +31,58 @@ const LOOK: Look = Look {
     ..testing::LOOK
 };
 
-/// A view that holds a conversation, draws just its rail, and keeps what it
-/// asked of the server.
+/// A view that draws just the rail of a conversation, and keeps what that asked
+/// of the server.
 struct View {
-    conversation: Conversation,
-    images: Images,
-    asked: Vec<String>,
+    conversation: Entity<Conversation>,
+    asked: Arc<Mutex<Vec<String>>>,
     /// How tall each row is, to draw the list of them under the rail.
     rows: Option<Pixels>,
     /// The rows clicked.
     clicked: Vec<usize>,
-    /// Whether it is a pane beside the main conversation.
-    side: bool,
 }
 
-impl Host for View {
-    fn conversation(&self) -> &Conversation {
-        &self.conversation
-    }
-
-    fn conversation_mut(&mut self) -> &mut Conversation {
-        &mut self.conversation
-    }
-
-    fn working(&self) -> bool {
-        false
-    }
-
-    fn gutter(&self) -> Rems {
-        if self.side { rems(0.75) } else { GUTTER }
-    }
-
-    fn set_rows(&mut self, cx: &mut Context<Self>) {
-        let given = Given {
-            sent: Vec::new(),
-            working: false,
-            queue: false,
-            rewinds: false,
-            changes: |_| Default::default(),
+impl View {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let setup = Setup {
+            scroller: cx.new(|cx| ScrollerState::new(0, cx)),
+            look: LOOK,
+            muted_notices: Default::default(),
+            uses: &USES,
+            images: Sends::unheard(),
+            home: cx.focus_handle(),
+            on_read: Box::new(|_, _| {}),
         };
-        self.conversation.read(given, cx);
-        finding::refresh(self, cx);
-    }
-
-    fn fetch_older(&mut self, cursor: String, _: &mut Context<Self>) {
-        self.asked.push(cursor);
-    }
-
-    fn fetch_step(&mut self, item: TurnItemId, need: Need, _: &mut Context<Self>) {
-        self.asked.push(format!("{need:?} {}", item.0));
-    }
-
-    fn close_find(&mut self, _: &mut Window, _: &mut Context<Self>) {
-        self.conversation.drop_find();
+        let conversation = cx.new(|cx| Conversation::new(setup, cx));
+        cx.observe(&conversation, |_, _, cx| cx.notify()).detach();
+        let asked = Arc::<Mutex<Vec<String>>>::default();
+        let hears = asked.clone();
+        let asks = Sends::heard_by(move |ask, _| {
+            hears.lock().unwrap().extend(match ask {
+                Ask::Fetch(Fetch::Older(_, cursor)) => Some(cursor),
+                Ask::Fetch(Fetch::Item(_, item)) => Some(format!("Fetch {}", item.0)),
+                _ => None,
+            });
+        });
+        conversation.update(cx, |conversation, cx| {
+            conversation.ask_by(asks);
+            conversation.go(Some(ThreadId("thread".into())), cx);
+        });
+        Self {
+            conversation,
+            asked,
+            rows: None,
+            clicked: Vec::new(),
+        }
     }
 }
 
 impl Render for View {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
+        let conversation = self.conversation.read(cx);
+        let (scroller, gutter) = (conversation.scroller.clone(), conversation.gutter());
         let list = self.rows.map(|height| {
-            let scroller = self.conversation.scroller.clone();
             Scroller::new("rows", scroller, move |index, _, _| {
                 let view = view.clone();
                 div()
@@ -101,36 +91,33 @@ impl Render for View {
                     .h(height)
                     .on_click(move |_, _, cx| view.update(cx, |v, _| v.clicked.push(index)))
             })
-            .gutter(self.gutter())
+            .gutter(gutter)
             .size_full()
         });
-        div()
-            .size_full()
-            .relative()
-            .children(list)
-            .child(super::message_rail(px(0.), cx))
+        let rail = self.conversation.update(cx, |_, cx| {
+            super::message_rail(px(0.), cx).into_any_element()
+        });
+        div().size_full().relative().children(list).child(rail)
     }
 }
 
-// The rows are read and not drawn, so nothing asks for the rest.
-impl ImageHost for View {
-    fn images(&self) -> &Images {
-        &self.images
-    }
+/// Changes the conversation of `view`.
+fn change<R>(
+    view: &Entity<View>,
+    cx: &mut VisualTestContext,
+    change: impl FnOnce(&mut Conversation, &mut Context<Conversation>) -> R,
+) -> R {
+    let conversation = view.read_with(cx, |view, _| view.conversation.clone());
+    conversation.update(cx, change)
 }
 
-impl user_messages::Host for View {
-    fn toggle(&mut self, _: SharedString, _: usize, _: &mut Context<Self>) {}
-
-    fn pause_following_tail(&self, _: &App) {}
-
-    fn remeasure_row(&mut self, _: usize, _: &mut Context<Self>) {}
-
-    fn ask_rewind(&mut self, _: Rewind, _: &mut Window, _: &mut Context<Self>) {}
-}
-
-impl chip_text::Host for View {
-    fn open_attachment(&mut self, _: String, _: String, _: &mut Context<Self>) {}
+/// Reads the conversation of `view`.
+fn read<R>(
+    view: &Entity<View>,
+    cx: &mut VisualTestContext,
+    read: impl FnOnce(&Conversation, &App) -> R,
+) -> R {
+    view.read_with(cx, |view, cx| read(view.conversation.read(cx), cx))
 }
 
 /// The item `id` at `position`, of the finished turn `run-1`.
@@ -167,14 +154,7 @@ fn view<'a>(
     cx: &'a mut TestAppContext,
 ) -> (Entity<View>, &'a mut VisualTestContext) {
     cx.update(gpui_kit::component::init);
-    let (view, cx) = cx.add_window_view(|_, cx| View {
-        conversation: Conversation::new(Locale::English, Default::default(), LOOK, &USES, cx),
-        images: Images::alone(SentImages::default()),
-        asked: Vec::new(),
-        rows: None,
-        clicked: Vec::new(),
-        side: false,
-    });
+    let (view, cx) = cx.add_window_view(|_, cx| View::new(cx));
     receive(&view, items, cursor, cx);
     (view, cx)
 }
@@ -208,19 +188,18 @@ fn receive_with(
         "historyCursor": cursor, "hasMoreHistory": cursor.is_some(),
         "questions": questions,
     });
-    view.update(cx, |view, cx| {
-        let snapshot = serde_json::from_value(snapshot).unwrap();
-        view.conversation.thread.apply(snapshot);
-        view.set_rows(cx);
-        cx.notify();
+    let snapshot = serde_json::from_value(snapshot).unwrap();
+    change(view, cx, |conversation, cx| {
+        conversation.apply(snapshot, cx);
     });
 }
 
 fn open_find(view: &Entity<View>, query: &str, message: Option<&str>, cx: &mut VisualTestContext) {
     let message = message.map(|message| MessageId(message.into()));
+    let conversation = view.read_with(cx, |view, _| view.conversation.clone());
     cx.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            finding::open_at(view, query.into(), message, window, cx)
+        conversation.update(cx, |conversation, cx| {
+            finding::open_at(conversation, query.into(), message, window, cx)
         })
     });
     cx.run_until_parked();
@@ -242,20 +221,22 @@ fn older(
             has_more_history: next.is_some(),
         })
         .map_err(str::to_owned);
-    view.update(cx, |view, cx| older_page(view, cursor, page, cx));
+    change(view, cx, |conversation, cx| {
+        older_page(conversation, cursor, page, cx);
+    });
     cx.run_until_parked();
 }
 
 /// The row of the match selected.
 fn selected(view: &Entity<View>, cx: &mut VisualTestContext) -> Option<String> {
-    view.read_with(cx, |view, _| {
-        let find = view.conversation.find.as_ref()?;
+    read(view, cx, |conversation, _| {
+        let find = conversation.find.as_ref()?;
         Find::hit_row(find).map(|(row, _)| row.to_string())
     })
 }
 
 fn asked_for(view: &Entity<View>, cx: &mut VisualTestContext) -> Vec<String> {
-    view.read_with(cx, |view, _| view.asked.clone())
+    view.read_with(cx, |view, _| view.asked.lock().unwrap().clone())
 }
 
 #[gpui_kit::test]
@@ -272,8 +253,10 @@ fn find_opened_at_a_message_waits_for_the_page_that_holds_it(cx: &mut TestAppCon
         cx,
     );
     assert_eq!(asked_for(&view, cx), ["c1", "c2"]);
-    let waits = |view: &View| view.conversation.find.as_ref().unwrap().start().is_some();
-    assert!(view.read_with(cx, |view, _| waits(view)));
+    let waits = |conversation: &Conversation, _: &App| {
+        conversation.find.as_ref().unwrap().start().is_some()
+    };
+    assert!(read(&view, cx, waits));
 
     older(
         &view,
@@ -282,7 +265,7 @@ fn find_opened_at_a_message_waits_for_the_page_that_holds_it(cx: &mut TestAppCon
         cx,
     );
     assert_eq!(selected(&view, cx).as_deref(), Some("old"));
-    assert!(!view.read_with(cx, |view, _| waits(view)));
+    assert!(!read(&view, cx, waits));
 }
 
 #[gpui_kit::test]
@@ -305,8 +288,8 @@ fn what_hides_the_selected_match_opens(cx: &mut TestAppContext) {
     ];
     let (view, cx) = view(items, None, cx);
     let rows = |cx: &mut VisualTestContext| {
-        view.read_with(cx, |view, _| {
-            let rows = view.conversation.rows().iter();
+        read(&view, cx, |conversation, _| {
+            let rows = conversation.rows().iter();
             rows.map(|row| row.id().to_string()).collect::<Vec<_>>()
         })
     };
@@ -318,11 +301,49 @@ fn what_hides_the_selected_match_opens(cx: &mut TestAppContext) {
 
     // A folded or long message of the user's opens in full.
     open_find(&view, "clamp", None, cx);
-    view.read_with(cx, |view, _| {
-        let expanded = &view.conversation.expanded;
+    read(&view, cx, |conversation, _| {
+        let expanded = &conversation.expanded;
         assert!(expanded.contains("u1") && expanded.contains("full-u1"));
         assert!(!expanded.contains("note"));
     });
+}
+
+#[gpui_kit::test]
+fn the_titles_of_other_threads_are_asked_for_as_the_rows_or_the_threads_named_change(
+    cx: &mut TestAppContext,
+) {
+    let wrote = |position: usize, agent: &str| {
+        let mut wrote = asked(position, &format!("from-{agent}"), "Done");
+        wrote["item"]["createdBy"] = "agent".into();
+        wrote["item"]["senderThreadId"] = agent.into();
+        wrote
+    };
+    let (view, cx) = view(vec![wrote(0, "one")], None, cx);
+    let named = |rows, cx: &mut VisualTestContext| {
+        read(&view, cx, |this, _| {
+            let named = this.named_threads(rows);
+            named.map(|thread| thread.0.clone()).collect::<Vec<_>>()
+        })
+    };
+    let titled = |titles: &[&str], rows, cx: &mut VisualTestContext| {
+        let titles = titles.iter().map(|title| Some((*title).to_owned()));
+        change(&view, cx, |this, cx| {
+            this.titles_are(titles.collect(), rows, cx)
+        });
+    };
+    let (rows, later) = (Unique::fresh(), Unique::fresh());
+    assert_eq!(named(rows, cx), ["one"]);
+    titled(&["First"], rows, cx);
+    assert!(named(rows, cx).is_empty());
+    assert_eq!(named(later, cx), ["one"]);
+
+    // Another that is named has its title looked up though the rows are the same.
+    receive(&view, vec![wrote(0, "one"), wrote(1, "two")], None, cx);
+    assert_eq!(named(rows, cx), ["one", "two"]);
+    titled(&["First", "Second"], rows, cx);
+    receive(&view, vec![wrote(1, "two")], None, cx);
+    assert!(named(rows, cx).is_empty());
+    assert_eq!(named(later, cx), ["two"]);
 }
 
 #[gpui_kit::test]
@@ -330,12 +351,13 @@ fn a_step_is_fetched_the_first_time_it_opens(cx: &mut TestAppContext) {
     let content = json!({ "type": "command_execution", "input": "cargo test", "exitCode": 0 });
     let (view, cx) = view(vec![item(0, "c1", content)], None, cx);
     for _ in 0..3 {
-        view.update(cx, |view, cx| {
-            toggle_step(view, "c1".into(), Need::Fetch, 0, cx)
+        change(&view, cx, |conversation, cx| {
+            toggle_step(conversation, "c1".into(), Need::Fetch, 0, cx)
         });
+        cx.run_until_parked();
     }
     assert_eq!(asked_for(&view, cx), ["Fetch c1"]);
-    assert!(view.read_with(cx, |view, _| view.conversation.expanded.contains("c1")));
+    assert!(read(&view, cx, |this, _| this.expanded.contains("c1")));
 }
 
 #[gpui_kit::test]
@@ -350,7 +372,7 @@ fn the_question_previewed_before_history_lands_is_the_one_clicked(cx: &mut TestA
         cx,
     );
     cx.simulate_resize(size(px(800.), px(400.)));
-    view.update(cx, super::load_older);
+    change(&view, cx, super::load_older);
     cx.run_until_parked();
     let middle = point(px(76.), px(200.));
     rest_on(middle, cx);
@@ -364,8 +386,7 @@ fn the_question_previewed_before_history_lands_is_the_one_clicked(cx: &mut TestA
     assert!(cx.debug_bounds("preview-q7").is_some());
     cx.simulate_click(middle, Default::default());
     cx.run_until_parked();
-    view.read_with(cx, |view, cx| {
-        let c = &view.conversation;
+    read(&view, cx, |c, cx| {
         let top = c.scroller.read(cx).logical_scroll_top().item_ix;
         assert_eq!(top, 3);
         assert_eq!(c.rows[top].id().as_ref(), "q7");
@@ -441,6 +462,7 @@ fn both_arrow_buttons_take_clicks_across_the_resting_mark_axis(cx: &mut TestAppC
         cx.run_until_parked();
         let top = view.read_with(cx, |v, cx| {
             v.conversation
+                .read(cx)
                 .scroller
                 .read(cx)
                 .logical_scroll_top()
@@ -468,8 +490,8 @@ fn the_wheel_moves_the_preview_and_body_together_across_groups(cx: &mut TestAppC
     cx.simulate_resize(size(px(800.), px(80.)));
     cx.run_until_parked();
     // Read question 10 while previewing the first group.
-    view.update(cx, |v, cx| {
-        v.conversation
+    change(&view, cx, |conversation, cx| {
+        conversation
             .scroller
             .update(cx, |s, cx| s.scroll_to_item(10, cx));
         cx.notify();
@@ -481,6 +503,7 @@ fn the_wheel_moves_the_preview_and_body_together_across_groups(cx: &mut TestAppC
     let top = |cx: &mut VisualTestContext| {
         view.read_with(cx, |v, cx| {
             v.conversation
+                .read(cx)
                 .scroller
                 .read(cx)
                 .logical_scroll_top()
@@ -523,8 +546,7 @@ fn the_wheel_follows_the_answer_and_clicks_but_not_the_pointer(cx: &mut TestAppC
     let (view, cx) = view(items, None, cx);
     cx.simulate_resize(size(px(800.), px(400.)));
     let read_answer = |i, cx: &mut VisualTestContext| {
-        view.update(cx, |v, cx| {
-            let c = &v.conversation;
+        change(&view, cx, |c, cx| {
             let row = c
                 .rows
                 .iter()
@@ -604,7 +626,7 @@ fn the_rail_requests_one_page_and_keeps_its_place_until_the_next_step(cx: &mut T
     assert!(cx.debug_bounds("preview-q0").is_some());
     assert_eq!(asked_for(&view, cx), ["page", "more"]);
     // A response after changing threads must not move the new thread.
-    view.update(cx, |v, _| v.conversation.reset());
+    change(&view, cx, |conversation, _| conversation.forget());
     older(&view, "more", Ok((vec![asked(0, "old", "Old")], None)), cx);
     assert!(cx.debug_bounds("preview-q0").is_none());
     assert!(cx.debug_bounds("preview-old").is_none());
@@ -673,7 +695,7 @@ fn whole_rail(
 /// The row the reader is at and its place on screen.
 fn reading(view: &Entity<View>, cx: &mut VisualTestContext) -> (String, Pixels) {
     view.read_with(cx, |v, cx| {
-        let c = &v.conversation;
+        let c = v.conversation.read(cx);
         let state = c.scroller.read(cx);
         let row = state.reading_row();
         let place = row.and_then(|row| state.item_bounds(row));
@@ -731,7 +753,7 @@ fn the_marks_stay_around_the_middle_as_others_join_them(cx: &mut TestAppContext)
     };
     assert_eq!(place(cx), (12, px(200.)));
     // Older history joins above them, and a new question below.
-    view.update(cx, super::load_older);
+    change(&view, cx, super::load_older);
     older(&view, "page", Ok((ask(12..20), Some("more"))), cx);
     assert_eq!(place(cx), (20, px(200.)));
     receive(&view, ask(12..33), Some("more"), cx);
@@ -743,11 +765,11 @@ fn a_narrow_pane_and_full_width_keep_the_rail_beside_the_text(cx: &mut TestAppCo
     let (view, cx) = rail_and_rows(12, cx);
     let away = point(px(300.), px(10.));
     for (window, width) in [(500., Some(px(600.))), (800., None)] {
-        view.update(cx, |view, cx| {
-            view.conversation.set_look(Look { width, ..LOOK }, cx);
-            view.clicked.clear();
+        view.update(cx, |view, _| view.clicked.clear());
+        change(&view, cx, |conversation, cx| {
+            conversation.set_look(Look { width, ..LOOK }, cx);
             // The marks may still be growing from the turn before.
-            view.conversation.rail.dismiss();
+            conversation.rail.dismiss();
             cx.notify();
         });
         cx.simulate_resize(size(px(window), px(400.)));
@@ -775,9 +797,9 @@ fn a_narrow_pane_and_full_width_keep_the_rail_beside_the_text(cx: &mut TestAppCo
     }
     // A pane beside the conversation has the rail only beside a wide margin.
     for (window, count) in [(500., 0), (690., 0), (696., 12)] {
-        view.update(cx, |view, cx| {
-            view.conversation.set_look(LOOK, cx);
-            view.side = true;
+        change(&view, cx, |conversation, cx| {
+            conversation.set_look(LOOK, cx);
+            conversation.set_side(true);
             cx.notify();
         });
         cx.simulate_resize(size(px(window), px(400.)));
@@ -810,13 +832,13 @@ fn every_question_has_its_mark_from_the_start_and_a_page_moves_none(cx: &mut Tes
     assert_eq!(at_first.len(), 30);
     assert_eq!(lit(cx), (28, 29));
     // The reader goes to the first row loaded and the pages before it land.
-    let scroller = view.read_with(cx, |v, _| v.conversation.scroller.clone());
+    let scroller = read(&view, cx, |this, _| this.scroller.clone());
     scroller.update(cx, |state, cx| state.scroll_to_item(0, cx));
     view.update(cx, |_, cx| cx.notify());
     let place = lit(cx);
     assert_eq!(place, (22, 23));
     for (cursor, page, next) in [("c1", turns(9..22), Some("c2")), ("c2", turns(0..9), None)] {
-        view.update(cx, super::load_older);
+        change(&view, cx, super::load_older);
         older(&view, cursor, Ok((page, next)), cx);
         assert_eq!(marks(cx), at_first);
         assert_eq!(lit(cx), place);
@@ -832,7 +854,7 @@ fn work_whose_question_is_not_loaded_lights_the_mark_of_that_question(cx: &mut T
     rows.remove(0);
     let list = Some((0..12).map(listed).collect());
     receive_with(&view, rows, list, Some("c1"), cx);
-    let scroller = view.read_with(cx, |v, _| v.conversation.scroller.clone());
+    let scroller = read(&view, cx, |this, _| this.scroller.clone());
     scroller.update(cx, |state, cx| state.scroll_to_item(0, cx));
     view.update(cx, |_, cx| cx.notify());
     assert_eq!(lit(cx), (7, 8));
@@ -900,9 +922,9 @@ fn a_card_says_the_same_before_and_after_its_question_loads(cx: &mut TestAppCont
     list.push(json!({ "sourceThreadId": "thread", "sourceItemId": "q5" }));
     rows.extend(turn(5));
     let cards = |cx: &mut VisualTestContext| {
-        view.read_with(cx, |v, _| {
+        read(&view, cx, |this, _| {
             (0..6)
-                .map(|n| super::rail::texts(&v.conversation, n))
+                .map(|n| super::rail::texts(this, n))
                 .collect::<Vec<_>>()
         })
     };
@@ -915,7 +937,7 @@ fn a_card_says_the_same_before_and_after_its_question_loads(cx: &mut TestAppCont
     }
     assert_eq!(before[5], ("Earlier question 6".into(), None));
 
-    view.update(cx, super::load_older);
+    change(&view, cx, super::load_older);
     older(&view, "c1", Ok((rows, None)), cx);
     let after = cards(cx);
     assert_eq!(after[..5], before[..5]);
@@ -958,8 +980,8 @@ fn a_card_shows_a_plan_only_where_the_agent_wrote_nothing(cx: &mut TestAppContex
         })
         .collect();
     let answers = |cx: &mut VisualTestContext| {
-        view.read_with(cx, |v, _| {
-            [0, 1, 2, 3].map(|n| super::rail::texts(&v.conversation, n).1.unwrap())
+        read(&view, cx, |this, _| {
+            [0, 1, 2, 3].map(|n| super::rail::texts(this, n).1.unwrap())
         })
     };
     // Of the third turn only the plan is loaded, not the answer before it.
@@ -972,13 +994,13 @@ fn a_card_shows_a_plan_only_where_the_agent_wrote_nothing(cx: &mut TestAppContex
         .concat()
         .into_iter()
         .chain(turns[2][..2].to_vec());
-    view.update(cx, super::load_older);
+    change(&view, cx, super::load_older);
     older(&view, "c1", Ok((older_rows.collect(), None)), cx);
     // The turns are finished, so each folds its plan away.
     assert_eq!(answers(cx), expected);
     for n in 0..4 {
-        view.update(cx, |view, cx| {
-            super::toggle_turn(view, &format!("run-{n}"), cx)
+        change(&view, cx, |conversation, cx| {
+            super::toggle_turn(conversation, &format!("run-{n}"), cx)
         });
     }
     assert_eq!(answers(cx), expected);
@@ -1029,32 +1051,29 @@ fn a_click_loads_the_pages_up_to_its_question_and_then_goes_there(cx: &mut TestA
 fn a_scroll_another_mark_a_message_sent_or_another_thread_stops_the_way_to_a_question(
     cx: &mut TestAppContext,
 ) {
-    type Stop = fn(&mut View, &mut Context<View>);
+    type Stop = fn(&mut Conversation, &mut Context<Conversation>);
     let stops: [(&str, Stop, &str); 4] = [
         (
             "a scroll",
-            |view, cx| {
-                let scroller = &view.conversation.scroller;
+            |conversation, cx| {
+                let scroller = &conversation.scroller;
                 scroller.update(cx, |state, cx| state.scroll_by(px(-300.), cx));
             },
             "a27",
         ),
         (
             "a loaded question",
-            |view, cx| super::rail::jump(view, &"q26".into(), cx),
+            |conversation, cx| super::rail::jump(conversation, &"q26".into(), cx),
             "q26",
         ),
         (
             "a message",
-            |view, cx| view.conversation.stay_here(cx),
+            |conversation, cx| conversation.stay_here(cx),
             "a29",
         ),
         (
             "another thread",
-            |view, cx| {
-                view.conversation.reset();
-                view.set_rows(cx);
-            },
+            |conversation, cx| conversation.reset(cx),
             "nothing",
         ),
     ];
@@ -1062,15 +1081,15 @@ fn a_scroll_another_mark_a_message_sent_or_another_thread_stops_the_way_to_a_que
     for (name, stop, place) in stops {
         let list = Some((0..30).map(listed).collect());
         receive_with(&view, turns(25..30), list, Some("c1"), cx);
-        view.update(cx, |view, cx| {
-            view.asked.clear();
-            view.conversation
+        view.update(cx, |view, _| view.asked.lock().unwrap().clear());
+        change(&view, cx, |conversation, cx| {
+            conversation
                 .scroller
                 .update(cx, |state, cx| state.scroll_to_end(cx));
         });
         click_mark(2, cx);
-        view.update(cx, |view, cx| {
-            stop(view, cx);
+        change(&view, cx, |conversation, cx| {
+            stop(conversation, cx);
             cx.notify();
         });
         cx.run_until_parked();
@@ -1086,9 +1105,12 @@ fn a_page_that_fails_on_the_way_shows_why_at_the_first_message(cx: &mut TestAppC
     click_mark(2, cx);
     older(&view, "c1", Err("offline"), cx);
     assert_eq!(reading(&view, cx), ("q25".into(), px(0.)));
-    assert!(view.read_with(cx, |v, _| v.conversation.thread.older_error().is_some()));
+    assert!(read(&view, cx, |this, _| this
+        .thread
+        .older_error()
+        .is_some()));
     // The retry brings its page and goes no further.
-    view.update(cx, super::load_older);
+    change(&view, cx, super::load_older);
     older(&view, "c1", Ok((turns(15..25), Some("c2"))), cx);
     assert_eq!(asked_for(&view, cx), ["c1", "c1"]);
     assert_eq!(reading(&view, cx).0, "q25");
@@ -1106,7 +1128,7 @@ fn a_click_on_the_scrollbar_goes_to_that_part_of_the_whole_thread(cx: &mut TestA
         cx.simulate_click(up, Default::default());
         cx.run_until_parked();
         // As the app does whenever the list says it moved.
-        view.update(cx, super::load_older_near_top);
+        change(&view, cx, super::load_older_near_top);
         assert_eq!(asked_for(&view, cx), ["c1"]);
         assert_eq!(reading(&view, cx), place);
         if fails {
@@ -1138,11 +1160,10 @@ fn a_rewind_of_questions_not_loaded_takes_their_marks(cx: &mut TestAppContext) {
             "kind": "event", "sequence": n,
             "event": { "type": "run.updated", "threadId": "thread", "payload": run },
         });
-        view.update(cx, |view, cx| {
+        change(&view, cx, |conversation, cx| {
             let event = serde_json::from_value(event).unwrap();
-            assert!(view.conversation.thread.apply(event));
-            view.set_rows(cx);
-            cx.notify();
+            assert!(conversation.thread.apply(event));
+            conversation.set_rows(cx);
         });
     }
     assert_eq!(marks(cx).len(), 10);

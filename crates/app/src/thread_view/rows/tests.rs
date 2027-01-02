@@ -74,7 +74,8 @@ fn listed_thread<'a>(
     let asked = Asked::default();
     let hears = asked.clone();
     let asks = Sends::heard_by(move |ask, _| {
-        if let PaneAsk::LoadOlder(_, cursor) = ask {
+        use conversation::{Ask, Fetch};
+        if let PaneAsk::Conversation(_, Ask::Fetch(Fetch::Older(_, cursor))) = ask {
             hears.lock().unwrap().push(cursor);
         }
     });
@@ -113,7 +114,10 @@ fn answer(
 }
 
 fn shows_status(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> bool {
-    view.update(cx, |view, cx| view.conversation.older_status(cx).is_some())
+    let conversation = view.read_with(cx, |view, _| view.conversation().clone());
+    conversation.update(cx, |conversation, cx| {
+        conversation.older_status(cx).is_some()
+    })
 }
 
 #[gpui_kit::test]
@@ -138,7 +142,7 @@ fn a_short_newest_page_fills_with_earlier_pages_one_at_a_time(cx: &mut TestAppCo
     );
     assert_eq!(*asked.lock().unwrap(), ["c1", "c2"]);
 
-    let scroller = view.read_with(cx, |view, _| view.conversation.scroller().clone());
+    let scroller = view.read_with(cx, |view, cx| view.scroller(cx).clone());
     scroller.read_with(cx, |state, _| {
         assert!(!state.falls_short());
         // The view stayed at the newest message.
@@ -162,15 +166,17 @@ fn the_rows_and_the_composer_keep_the_same_room_at_their_sides(cx: &mut TestAppC
     let (view, _, cx) = thread(cx, prompts("newest", 0..5, 0), None);
     for (side_pane, room) in [(false, 24.), (true, 12.)] {
         view.update(cx, |view, cx| {
-            view.side_pane = side_pane;
-            cx.notify();
+            view.conversation.update(cx, |conversation, cx| {
+                conversation.set_side(side_pane);
+                cx.notify();
+            });
         });
         // Until the column is as wide as it grows, and at each side of it.
         for (width, room) in [(500., room), (720., room), (784., 24.), (1000., 132.)] {
             cx.simulate_resize(size(px(width), px(600.)));
             cx.run_until_parked();
             let (composer, rows) = view.read_with(cx, |view, cx| {
-                let rows = view.scroller().read(cx).row_width();
+                let rows = view.scroller(cx).read(cx).row_width();
                 (view.composer.read(cx).bounds().get(), rows.min(px(736.)))
             });
             assert_eq!(composer.left(), px(room), "{width} wide");
@@ -185,7 +191,7 @@ fn a_trackpad_over_the_rail_asks_for_earlier_pages_near_the_top(cx: &mut TestApp
     let (view, asked, cx) = thread(cx, prompts("newest", 0..20, 8), Some("c1"));
     assert!(asked.lock().unwrap().is_empty());
     // On the last mark, in the margin a pane this narrow leaves.
-    let scroller = view.read_with(cx, |view, _| view.scroller().clone());
+    let scroller = view.read_with(cx, |view, cx| view.scroller(cx).clone());
     let marks = cx.debug_bounds("rail-marks").unwrap();
     let position = point(px(12.), marks.bottom() - px(4.));
     cx.simulate_mouse_move(position, None, Default::default());
@@ -221,7 +227,7 @@ fn a_trackpad_over_the_rail_asks_for_earlier_pages_near_the_top(cx: &mut TestApp
 #[gpui_kit::test]
 fn a_scroll_brings_a_page_at_a_time_until_enough_is_above(cx: &mut TestAppContext) {
     let (view, asked, cx) = thread(cx, prompts("newest", 0..20, 8), Some("c1"));
-    let scroller = view.read_with(cx, |view, _| view.scroller().clone());
+    let scroller = view.read_with(cx, |view, cx| view.scroller(cx).clone());
     let up = |distance: f32, cx: &mut VisualTestContext| {
         cx.simulate_event(ScrollEvent {
             position: point(px(400.), px(300.)),
@@ -348,7 +354,10 @@ fn place(
     cx: &mut VisualTestContext,
 ) -> (String, Pixels) {
     view.read_with(cx, |view, cx| {
-        let (rows, state) = (view.conversation.rows(), view.scroller().read(cx));
+        let (rows, state) = (
+            view.conversation.read(cx).rows(),
+            view.scroller(cx).read(cx),
+        );
         let top = state.logical_scroll_top().item_ix;
         let index = row.map_or(top, |id| {
             rows.iter().position(|row| row.id().as_ref() == id).unwrap()
@@ -448,7 +457,9 @@ fn no_frame_moves_the_reader_further_than_the_scroll(cx: &mut TestAppContext) {
                 "{name}, frame {frame}"
             );
             (lit, last_lit) = (first_lit, last);
-            let top = view.read_with(cx, |view, cx| view.scroller().read(cx).logical_scroll_top());
+            let top = view.read_with(cx, |view, cx| {
+                view.scroller(cx).read(cx).logical_scroll_top()
+            });
             let at_top = top.item_ix == 0 && top.offset_in_item == px(0.);
             assert!(
                 moved.abs() < px(1.) || at_top && moved < px(0.),
@@ -514,13 +525,15 @@ fn a_page_that_failed_waits_for_the_retry(cx: &mut TestAppContext) {
     answer(&view, "c1", Err("offline".into()), cx);
     assert!(shows_status(&view, cx));
     // The rows still fall short, and a new layout does not ask again.
-    let scroller = view.read_with(cx, |view, _| view.conversation.scroller().clone());
+    let scroller = view.read_with(cx, |view, cx| view.scroller(cx).clone());
     scroller.update(cx, |state, cx| state.remeasure(cx));
     cx.run_until_parked();
     assert!(scroller.read_with(cx, |state, _| state.falls_short()));
     assert_eq!(*asked.lock().unwrap(), ["c1"]);
     // The button asks once more.
-    view.update(cx, conversation::load_older);
+    view.update(cx, |view, cx| {
+        view.conversation.update(cx, conversation::load_older);
+    });
     cx.run_until_parked();
     assert_eq!(*asked.lock().unwrap(), ["c1", "c1"]);
 }
@@ -557,8 +570,9 @@ fn command(position: usize, id: &str) -> Value {
 fn shown(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<String> {
     use tern_conversation_view::rows::Row;
     use tern_conversation_view::steps::GroupShape;
-    view.read_with(cx, |view, _| {
+    view.read_with(cx, |view, cx| {
         view.conversation
+            .read(cx)
             .rows()
             .iter()
             .map(|row| match row {
@@ -701,7 +715,10 @@ fn what_a_turn_changed_shows_after_its_last_row_folded_or_open(cx: &mut TestAppC
         shown(&view, cx),
         ["u1", "turn open=false", "a1", "1 files", "u2"]
     );
-    view.update(cx, |view, cx| conversation::toggle_turn(view, "run-1", cx));
+    view.update(cx, |view, cx| {
+        view.conversation
+            .update(cx, |this, cx| conversation::toggle_turn(this, "run-1", cx));
+    });
     assert_eq!(
         shown(&view, cx),
         [
@@ -726,15 +743,18 @@ fn a_running_command_shows_its_output_as_it_streams(cx: &mut TestAppContext) {
     running["item"]["exitCode"] = json!(null);
     let (view, _asked, cx) = thread(cx, vec![running], None);
     let output = |cx: &mut VisualTestContext| {
-        view.read_with(cx, |view, _| match &view.conversation.rows()[..] {
-            [Row::Work(group)] => match &group.steps[0].detail {
-                Some(StepDetail::Command { output, .. }) => output
-                    .as_ref()
-                    .map(|output| output.text.as_str().to_owned()),
-                detail => panic!("not a command: {detail:?}"),
+        view.read_with(
+            cx,
+            |view, cx| match &view.conversation.read(cx).rows()[..] {
+                [Row::Work(group)] => match &group.steps[0].detail {
+                    Some(StepDetail::Command { output, .. }) => output
+                        .as_ref()
+                        .map(|output| output.text.as_str().to_owned()),
+                    detail => panic!("not a command: {detail:?}"),
+                },
+                rows => panic!("not one step: {rows:?}"),
             },
-            rows => panic!("not one step: {rows:?}"),
-        })
+        )
     };
     assert_eq!(output(cx), None);
     for text in ["Compiling\n", "Running"] {

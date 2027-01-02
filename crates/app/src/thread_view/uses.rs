@@ -1,14 +1,21 @@
 //! What a conversation has of the settings and of the other features.
 
+use std::collections::HashMap;
+
 use gpui_kit::{App, IntoElement as _};
 use tern_conversation_view::Uses;
 use tern_conversation_view::conversation::Look;
+use tern_conversation_view::rows::Changes;
 use tern_conversation_view::user_messages::ScheduleLabels;
+use tern_git::changes::{self, TurnChanges};
+use tern_protocol::ids::TurnItemId;
+use tern_protocol::thread::ThreadProjection;
 
 use super::column_width;
 use crate::{prefs, workspace};
 
 pub(super) static USES: Uses = Uses {
+    changes: turn_changes,
     counts: |additions, deletions, cx| {
         tern_git_view::changes_panel::counts(additions, deletions, cx).into_any_element()
     },
@@ -36,11 +43,31 @@ pub(super) static USES: Uses = Uses {
         }
     },
     show_mentions: tern_composer::composer_menu::show_mentions,
+    queue: super::queue::words,
     size_label: tern_composer::attachments::format_size,
     open_link: workspace::open_link,
     link_items: workspace::link_menu,
     act_on_link: workspace::act_on_link,
 };
+
+/// What each turn changed, for the card after its last row.
+fn turn_changes(projection: &ThreadProjection) -> HashMap<&TurnItemId, Changes> {
+    let turns = changes::turns(&projection.checkpoints);
+    changes::after_items(&projection.visible_turn_items, &turns)
+        .into_iter()
+        .map(|(item, turn)| (item, changes_of(turn)))
+        .collect()
+}
+
+fn changes_of(turn: TurnChanges) -> Changes {
+    Changes {
+        id: format!("changes-{}", turn.run_id).into(),
+        turn_count: turn.turn_count,
+        files: turn.files,
+        additions: turn.additions,
+        deletions: turn.deletions,
+    }
+}
 
 /// How the user chose that it looks.
 pub(super) fn look(cx: &App) -> Look {

@@ -51,6 +51,14 @@ impl ChipText {
         &self.source
     }
 
+    /// The threads its chips stand for.
+    pub(crate) fn threads(&self) -> impl Iterator<Item = &ThreadId> {
+        self.chips.iter().filter_map(|chip| match chip {
+            MessageChip::Thread { thread, .. } => Some(thread),
+            _ => None,
+        })
+    }
+
     /// The attachments its chips stand for.
     pub fn attachments(&self) -> impl Iterator<Item = &SharedString> {
         self.chips.iter().filter_map(|chip| match chip {

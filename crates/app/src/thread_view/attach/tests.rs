@@ -5,7 +5,8 @@ use tern_conversation::outbox::{Intent, LocalAttachment, Sent};
 use tern_protocol::ids::{MessageId, ThreadId};
 
 use super::super::testing::show_sent;
-use super::{SentImage, ThreadView};
+use super::ThreadView;
+use tern_conversation_view::images::SentImage;
 
 fn png() -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -25,7 +26,8 @@ fn view<'a>(
     view.update(cx, |view, cx| {
         view.go(Some(ThreadId("first".into())), cx);
         for id in asked {
-            (view.images.sent.borrow_mut()).insert((*id).into(), SentImage::Loading);
+            let images = &view.images(cx).sent;
+            (images.borrow_mut()).insert((*id).into(), SentImage::Loading);
         }
     });
     (view, cx)
@@ -33,8 +35,8 @@ fn view<'a>(
 
 /// The images held, and whether each is there.
 fn held(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<(String, bool)> {
-    view.read_with(cx, |view, _| {
-        let images = view.images.sent.borrow();
+    view.read_with(cx, |view, cx| {
+        let images = view.images(cx).sent.borrow();
         let mut held: Vec<_> = (images.iter())
             .map(|(id, image)| (id.to_string(), matches!(image, SentImage::Ready(..))))
             .collect();
@@ -59,7 +61,8 @@ fn send(view: &mut ThreadView, id: &str, cx: &mut Context<ThreadView>) {
         "2026-12-24T00:00:00Z".into(),
     );
     show_sent(view, vec![sent], cx);
-    (view.images.sent.borrow_mut()).insert(id.to_owned().into(), SentImage::Loading);
+    let images = &view.images(cx).sent;
+    (images.borrow_mut()).insert(id.to_owned().into(), SentImage::Loading);
 }
 
 #[gpui_kit::test]

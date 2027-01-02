@@ -1,12 +1,8 @@
 //! What the state gives a conversation, and how the view tells it what the thread says and
 //! what the user asks (docs/state.md).
 
-use tern_protocol::command::Command;
-
 use tern_composer::shown::Shown;
-use tern_conversation::Thread;
 use tern_conversation::context::ContextUsage;
-use tern_conversation::outbox::{Handoff, Outbox};
 
 use super::*;
 use crate::state::{QueueNotice, ShownQuestion, ShownTalk, Starts, TalkFailure};
@@ -69,21 +65,8 @@ impl Given {
         &self.shown.composer
     }
 
-    pub(super) fn stopping(&self) -> bool {
-        self.composer().stopping
-    }
-
-    pub(super) fn silence(&self) -> Option<&Silence> {
-        self.shown.silence.as_ref()
-    }
-
     pub(super) fn question(&self) -> Option<&ShownQuestion> {
         self.shown.question.as_ref()
-    }
-
-    /// Whether the answer to `request` is on its way.
-    pub(super) fn responding(&self, request: &RuntimeRequestId) -> bool {
-        self.shown.responding.contains(request)
     }
 
     /// The run whose queued message the composer holds to edit.
@@ -100,16 +83,6 @@ impl Given {
         self.shown.starts.as_ref()
     }
 
-    /// The messages on their way that show here.
-    pub(super) fn sending(&self) -> &Outbox {
-        &self.shown.sending
-    }
-
-    /// Takes out those whose server copy shows in `thread` now.
-    pub(super) fn settle_sent(&mut self, thread: &Thread) -> Vec<(MessageId, Vec<Handoff>)> {
-        self.shown.sending.settle(thread)
-    }
-
     pub(super) fn stream(&self) -> Option<StreamId> {
         self.stream
     }
@@ -120,18 +93,23 @@ impl ThreadView {
     /// images on their way.
     pub fn show_talk(
         &mut self,
-        shown: ShownTalk,
+        mut shown: ShownTalk,
         previews: Vec<(String, Option<attach::Preview>)>,
         cx: &mut Context<Self>,
     ) {
-        let edits = self.talk.editing() != shown.composer.editing.as_ref();
         let composer = shown.composer.clone();
+        let of_conversation = conversation::Shown {
+            sending: std::mem::take(&mut shown.sending),
+            stopping: composer.stopping,
+            silence: shown.silence.take(),
+            responding: std::mem::take(&mut shown.responding),
+            editing: composer.editing.clone(),
+            asks: shown.question.is_some(),
+        };
+        self.talk.shown = shown;
         self.composer.update(cx, |this, cx| this.show(composer, cx));
-        let before = std::mem::replace(&mut self.talk.shown, shown);
-        self.follow_sent(&before.sending, previews, cx);
-        if edits {
-            self.conversation.remeasure_queue(cx);
-        }
+        self.conversation
+            .update(cx, |this, cx| this.show(of_conversation, previews, cx));
         cx.notify();
     }
 
@@ -139,26 +117,20 @@ impl ThreadView {
     /// thread by [`ThreadView::open`] alone, which keeps the draft of the one before first.
     pub fn follow_stream(&mut self, talk: &OpenTalk, cx: &mut Context<Self>) {
         if self.open == talk.thread && self.talk.stream != Some(talk.stream) {
-            self.talk.follow(talk.stream);
+            self.follow(talk.stream, cx);
             self.reset(cx);
         }
     }
 
-    /// Has the state do what the user asks. It hears it once this update is over.
-    pub(super) fn ask(&self, ask: TalkAsk, cx: &mut Context<Self>) {
-        if let Some(stream) = self.talk.stream {
-            self.asks.send(PaneAsk::Talk(stream, ask), cx);
-        }
-    }
-
-    /// Sends a command that was made from the items of the thread.
-    pub(super) fn dispatch(&self, command: Command, cx: &mut Context<Self>) {
-        self.ask(TalkAsk::Send(Box::new(command)), cx);
+    /// Has the conversation name `stream` in what it asks, as its thread comes by that one.
+    pub(super) fn follow(&mut self, stream: StreamId, cx: &mut Context<Self>) {
+        self.talk.follow(stream);
+        self.ask_by(Some(stream), cx);
     }
 
     /// What the composer says failed.
     #[cfg(test)]
-    pub(crate) fn failure(&self, cx: &App) -> Option<(Attempt, String)> {
+    pub(crate) fn failure(&self, cx: &App) -> Option<(tern_core::command::Attempt, String)> {
         match self.talk.failure()? {
             TalkFailure::Of(attempt, reason) => Some((*attempt, reason.clone())),
             TalkFailure::Cannot(why) => Some((why.attempt(), sending::reason(*why, cx))),

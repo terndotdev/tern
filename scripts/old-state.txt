@@ -4,16 +4,11 @@
 # branch does not list, so the list only shrinks.
 
 ThreadView.open
-ThreadView.side_pane
-ThreadView.conversation
-ThreadView.rewind_supported
 ThreadView.offers_no_project
 ThreadView.question_focus
-ThreadView._scrolling
 ThreadView.card_room
 ThreadView.above
 ThreadView._prefs
-ThreadView._mcp_sign_ins
 
 SettingsPage.chosen
 SettingsPage.shown

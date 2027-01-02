@@ -1,19 +1,24 @@
 //! What a conversation has of the other features: what they draw in its rows, what they
 //! call things and what they open. The app fills it in, as no feature knows another.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use gpui_kit::{AnyElement, App, SharedString, Window};
 use tern_conversation::file_links::LinkItem;
 use tern_l10n::Locale;
-use tern_protocol::ids::{RunId, ScheduledTaskId, ThreadId};
-use tern_protocol::thread::McpStartupFailure;
+use tern_protocol::ids::{RunId, ScheduledTaskId, ThreadId, TurnItemId};
+use tern_protocol::thread::{McpStartupFailure, ThreadProjection};
 
+use crate::queue;
+use crate::rows::Changes;
 use crate::user_messages::ScheduleLabels;
 
 pub struct Uses {
     /// The lines that a turn added and removed, as the Changes tab shows them.
     pub counts: fn(u64, u64, &App) -> AnyElement,
+    /// What each turn of a thread changed, by the last item it shows.
+    pub changes: fn(&ThreadProjection) -> HashMap<&TurnItemId, Changes>,
     /// The switch to another Claude account on the notice of this run, which a usage limit
     /// stopped, while it stays stopped. The text names the notice.
     pub switch_account: fn(&SharedString, &RunId, &App) -> Option<AnyElement>,
@@ -31,6 +36,8 @@ pub struct Uses {
     /// A text as a message shows it: each file mention as its file's name, with where those
     /// names are in the result.
     pub show_mentions: fn(&str) -> (String, Vec<Range<usize>>),
+    /// What the queue says, as the composer names it.
+    pub queue: fn(&App) -> queue::Words,
     /// How large a file of this many bytes is, as the composer says it.
     pub size_label: fn(u64, Locale) -> String,
     /// Opens a link. Whether it is the other way from the user's choice is the second, which

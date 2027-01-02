@@ -3,7 +3,6 @@
 #![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_conversation::file_links::{self as links, LinkItem};
-use tern_conversation_view::images::ImageHost as _;
 use tern_core::{menus, paths};
 use tern_notifications_view::mutes;
 use tern_sidebar::menus::{PickedAction, ProjectAction, ThreadAction};
@@ -68,7 +67,7 @@ impl Workspace {
         let mut menu = self.state.thread_menu(server, thread, Timestamp::now())?;
         if self.servers().is_active(server) && self.state.selected() == Some(thread) {
             let view = self.stage.conversations.main.read(cx);
-            menu.session = view.provider_session_id();
+            menu.session = view.provider_session_id(cx);
         }
         let muted = ServerThread::new(server.clone(), thread.clone());
         Some(OfThread::Thread {
@@ -234,7 +233,15 @@ impl Workspace {
                 && self.on_this_mac()
                 && std::path::Path::new(panel.path.as_ref()).is_file(),
             minimap: prefs::minimap(cx),
-            open_viewer: Some(self.stage.conversations.main.read(cx).images().asks.clone()),
+            open_viewer: Some(
+                self.stage
+                    .conversations
+                    .main
+                    .read(cx)
+                    .images(cx)
+                    .asks
+                    .clone(),
+            ),
         }
     }
 

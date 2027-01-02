@@ -261,7 +261,8 @@ impl Server {
         self.rows.projects()
     }
 
-    pub(super) fn rows_revision(&self) -> Unique {
+    /// Another one each time that the server changes a row.
+    pub fn rows_revision(&self) -> Unique {
         self.rows.revision()
     }
 

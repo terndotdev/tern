@@ -258,7 +258,7 @@ fn a_viewer_keeps_in_scratch(cx: &mut TestAppContext) {
     let held = |cx: &mut VisualTestContext| {
         workspace.read_with(cx, |this, cx| {
             let view = this.stage.conversations.main.read(cx);
-            view.sent_image_ids()
+            view.sent_image_ids(cx)
         })
     };
     let both = ["one".to_owned(), "two".to_owned()];

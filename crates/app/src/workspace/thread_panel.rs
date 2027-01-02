@@ -299,7 +299,7 @@ impl Workspace {
     /// The agent's newest task list, in the card's task list section.
     fn render_tasks_section(&self, cx: &mut Context<Self>) -> Option<(AnyElement, String)> {
         self.state.draft().is_none().then_some(())?;
-        let steps = self.stage.conversations.main.read(cx).task_list()?;
+        let steps = self.stage.conversations.main.read(cx).task_list(cx)?;
         tern_thread_panel_view::tasks::section(steps, cx)
     }
 

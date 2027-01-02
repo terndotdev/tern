@@ -30,6 +30,7 @@ use crate::conversation::Look;
 use crate::images::{SentImage, SentImageRef, SentImages};
 use crate::mermaid::ChatDiagrams;
 use crate::message_chips::chip_link;
+use crate::queue;
 use crate::sent_images::ratio;
 use crate::user_messages::ScheduleLabels;
 
@@ -40,6 +41,7 @@ use crate::steps::{
 /// What stands for the other features, which are not there: what would open
 /// elsewhere prints, and what they draw is plain text.
 pub static USES: Uses = Uses {
+    changes: |_| HashMap::new(),
     counts: |additions, deletions, _| format!("+{additions} −{deletions}").into_any_element(),
     switch_account: |_, _, _| None,
     mute_notices: |server, _, _| println!("Hide the notices of {server}"),
@@ -57,6 +59,11 @@ pub static USES: Uses = Uses {
         message: "Automation",
         open_task: "Open task",
     },
+    queue: |_| queue::Words {
+        labels: QUEUE_LABELS,
+        steer_shortcut: Some("⌘↵".to_owned()),
+        edit_shortcut: Some("⌥↑".to_owned()),
+    },
     show_mentions,
     size_label: |bytes, _| format!("{} KB", bytes.div_ceil(1024)),
     open_link: |href, other_way, _, _| {
@@ -65,6 +72,21 @@ pub static USES: Uses = Uses {
     },
     link_items: |_, _| file_links::link_items(None, None, false),
     act_on_link: |href, item, _, _| println!("{item:?} on {href}"),
+};
+
+/// What the queue says, in the composer's words.
+const QUEUE_LABELS: queue::Labels = queue::Labels {
+    send_now: "Send now",
+    send_now_start_tooltip: |_| "Start this message's run now".to_owned(),
+    send_now_steer_tooltip: |_| "Send into the run under way".to_owned(),
+    saving: "Saving",
+    editing_in_composer: "Editing in the composer",
+    cancel: "Cancel",
+    edit_in_composer: |_| "Edit in the composer".to_owned(),
+    remove_from_queue: "Remove from queue",
+    show_all_queued: |count| format!("Show all {count} queued"),
+    show_fewer: "Show fewer",
+    edit_blocked: "Answer the question first",
 };
 
 /// How a conversation looks as tern is installed.

@@ -28,6 +28,7 @@ pub(super) struct Clock {
     counts: Counts,
     second_ends: Instant,
     half_minute_ends: Instant,
+    seconds: u64,
     half_minutes: u64,
 }
 
@@ -40,13 +41,18 @@ impl Clock {
             },
             second_ends: now + SECOND,
             half_minute_ends: now + HALF_MINUTE,
+            seconds: 0,
             half_minutes: 0,
         }
     }
 
     /// Ends the second and the half minute that are over, as the window wakes.
     pub(super) fn pass(&mut self, now: Instant) {
-        self.second_ends = end_after(self.second_ends, SECOND, now);
+        let second_ends = end_after(self.second_ends, SECOND, now);
+        if second_ends != self.second_ends {
+            self.second_ends = second_ends;
+            self.seconds += 1;
+        }
         let half_minute_ends = end_after(self.half_minute_ends, HALF_MINUTE, now);
         if half_minute_ends != self.half_minute_ends {
             self.half_minute_ends = half_minute_ends;
@@ -60,6 +66,11 @@ impl Clock {
 
     pub(super) fn counts(&self) -> Counts {
         self.counts
+    }
+
+    /// Another number each time a second has ended, while something counts them.
+    pub(super) fn seconds(&self) -> u64 {
+        self.seconds
     }
 
     /// Another number each time a half minute has ended.

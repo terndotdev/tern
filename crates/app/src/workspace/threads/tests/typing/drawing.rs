@@ -6,7 +6,7 @@ use std::time::Duration;
 use tern_protocol::scheduled_task::ScheduledTaskList;
 use tern_protocol::server::ProviderStatus;
 use tern_protocol::terminal::AttachEvent;
-use tern_providers::claude_accounts::Accounts;
+use tern_providers::claude_accounts::{Accounts, Identity};
 use tern_shortcuts_view::keybindings::Overrides;
 use tern_terminal::server::TerminalEvent;
 
@@ -37,8 +37,15 @@ const CHANGES: [Change; 9] = [
         });
     }),
     ("the accounts to switch to", |desk| {
-        let none = AccountChange::Loaded(Accounts::default());
-        desk.update(|this, cx| this.take(accounts::input(none), cx));
+        let identity = Identity {
+            id: "one".into(),
+            email: None,
+            organization: None,
+        };
+        let mut kept = Accounts::default();
+        kept.add_in_folder(&identity, "account-one");
+        let loaded = AccountChange::Loaded(kept);
+        desk.update(|this, cx| this.take(accounts::input(loaded), cx));
     }),
     ("the title of a thread", |desk| {
         desk.changes_thread("b", |row| row.title = "Renamed".into());
@@ -111,6 +118,17 @@ fn the_conversation_is_drawn_again_for_each_thing_that_it_shows() {
 #[ignore = "runs in the subprocess with a scratch home"]
 fn shown_in_scratch(cx: &mut TestAppContext) {
     let mut desk = desk(cx);
+    // The agent of `b` wrote to this one.
+    let mut told = snapshot("a", &Told::default());
+    told["projection"]["visibleTurnItems"] = json!([{
+        "position": 0, "visibility": "local", "sourceThreadId": "a", "sourceItemId": "sent",
+        "item": {
+            "id": "sent", "threadId": "a", "ordinal": 0, "status": "completed",
+            "type": "user_message", "messageId": "sent", "inputIntent": "turn_start",
+            "text": "Done", "createdBy": "agent", "senderThreadId": "b",
+        },
+    }]);
+    desk.hears("a", [told]);
     let main = desk.main();
     let drawn = draws(&main, desk.cx);
     for (name, change) in CHANGES {

@@ -107,7 +107,7 @@ impl Workspace {
         let Some(trees) = self.state.trees() else {
             return;
         };
-        let change = self.stage.conversations.main.read(cx).folder_change_key();
+        let change = self.stage.conversations.main.read(cx).folder_change_key(cx);
         for tree in trees.tabs.iter().filter_map(|id| self.tree(*id)) {
             tree.update(cx, |tree, cx| {
                 tree.set_folder(trees.folder.clone(), trees.is_here, cx);
@@ -169,7 +169,7 @@ impl Workspace {
 
     /// Reads the trees again once the agent may have changed the files.
     pub(super) fn sync_files_changes(&mut self, cx: &mut Context<Self>) {
-        let change = self.stage.conversations.main.read(cx).folder_change_key();
+        let change = self.stage.conversations.main.read(cx).folder_change_key(cx);
         for tree in self.views().iter().flat_map(|views| &views.trees) {
             tree.view
                 .update(cx, |tree, cx| tree.set_mutation(change.clone(), cx));

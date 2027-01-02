@@ -10,18 +10,6 @@ use super::*;
 use crate::state::{AnswerAsk, ShownQuestion};
 
 impl ThreadView {
-    pub(super) fn respond(
-        &mut self,
-        request: RuntimeRequestId,
-        decision: ApprovalDecision,
-        cx: &mut Context<Self>,
-    ) {
-        self.ask(
-            TalkAsk::Answer(AnswerAsk::Respond { request, decision }),
-            cx,
-        );
-    }
-
     /// The question that waits for its answer in the composer.
     pub(super) fn question(&self) -> Option<&ShownQuestion> {
         self.talk.question()

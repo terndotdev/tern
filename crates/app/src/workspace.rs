@@ -284,7 +284,7 @@ impl Workspace {
         // The side chat pane's conversation, in the panel beside the thread.
         let side_view = cx.new(|cx| {
             let mut view = ThreadView::new(beside_asks, window, cx);
-            view.set_side_pane();
+            view.set_side_pane(cx);
             view
         });
         let thread_view_changes = cx.observe(&thread_view, |this, _, cx| {

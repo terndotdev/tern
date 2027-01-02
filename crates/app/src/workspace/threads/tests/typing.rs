@@ -7,8 +7,6 @@ use tern_backend::{ConnectionStatus, RecordedSaid};
 use tern_composer::attachments;
 use tern_composer_view::intake;
 use tern_connections::servers::ServerKey;
-use tern_conversation_view::approvals::Host as _;
-use tern_conversation_view::turns::Host as _;
 use tern_core::Shell;
 use tern_core::command::Attempt;
 use tern_protocol::command::{started_subagent_message, started_subagent_thread};

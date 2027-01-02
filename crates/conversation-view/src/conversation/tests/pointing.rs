@@ -9,7 +9,7 @@ use gpui_kit::{
 use serde_json::json;
 
 use super::super::rail::GRACE;
-use super::{View, marks, reading, receive_with, rest_on, turns, whole_rail};
+use super::{View, marks, read, reading, receive_with, rest_on, turns, whole_rail};
 
 /// The time between two moves of the pointer.
 const FRAME: Duration = Duration::from_millis(8);
@@ -158,7 +158,7 @@ fn a_card_that_moved_under_the_pointer_before_a_frame_was_drawn_stays(cx: &mut T
 #[gpui_kit::test]
 fn the_room_around_a_low_card_is_the_conversations(cx: &mut TestAppContext) {
     let (view, cx) = ten(false, cx);
-    let scroller = view.read_with(cx, |view, _| view.conversation.scroller.clone());
+    let scroller = read(&view, cx, |this, _| this.scroller.clone());
     scroller.update(cx, |state, cx| state.scroll_to_item(10, cx));
     let mark = marks(cx)[5].center();
     rest_on(mark, cx);

@@ -8,8 +8,12 @@ use tern_composer::composer_attachments::ComposerAttachments;
 use tern_composer::shown::Shown;
 use tern_composer_view::composer::Ask;
 use tern_conversation::facts::UnderWay;
-use tern_conversation::outbox::Sent;
+use tern_conversation::outbox::{Outbox, Sent};
+use tern_conversation_view::approvals::Host as _;
+use tern_conversation_view::turns::Host as _;
 use tern_protocol::command::{Command, DispatchMode};
+use tern_protocol::ids::RuntimeRequestId;
+use tern_protocol::thread::ApprovalDecision;
 use tern_ui::Sends;
 
 use super::*;
@@ -87,26 +91,59 @@ impl ThreadView {
         self.ask(TalkAsk::Answer(AnswerAsk::Pick { question, value }), cx);
     }
 
+    /// Has the state do what the user asks, as the window does.
+    pub(super) fn ask(&self, ask: TalkAsk, cx: &mut Context<Self>) {
+        if let Some(stream) = self.talk.stream() {
+            self.asks.send(PaneAsk::Talk(stream, ask), cx);
+        }
+    }
+
     /// Asks this of the window, as a click in it does.
     pub(crate) fn ask_window(&self, ask: PaneAsk, cx: &mut Context<Self>) {
         self.asks.send(ask, cx);
     }
 
+    /// Answers an approval, as a click on its button does.
+    pub(crate) fn respond(
+        &self,
+        request: RuntimeRequestId,
+        decision: ApprovalDecision,
+        cx: &mut Context<Self>,
+    ) {
+        self.conversation
+            .update(cx, |this, cx| this.respond(request, decision, cx));
+    }
+
+    /// Whether the answer to `request` is on its way.
+    pub(crate) fn responding(&self, request: &RuntimeRequestId, cx: &App) -> bool {
+        self.conversation.read(cx).responding(request)
+    }
+
+    /// Whether the run under way is being stopped.
+    pub(crate) fn stopping(&self, cx: &App) -> bool {
+        self.conversation.read(cx).stopping()
+    }
+
     /// The images of sent messages that it holds, by their ids.
-    pub(crate) fn sent_image_ids(&self) -> Vec<String> {
-        let images = self.images.sent.borrow();
+    pub(crate) fn sent_image_ids(&self, cx: &App) -> Vec<String> {
+        let images = self.images(cx).sent.borrow();
         let mut ids: Vec<_> = images.keys().map(SharedString::to_string).collect();
         ids.sort();
         ids
     }
 
     /// The images in the messages that it shows, by their ids, and whether each is there.
-    pub(crate) fn images_in_rows(&self) -> Vec<(String, bool)> {
-        let held = self.images.sent.borrow();
-        let images = self.conversation.rows().iter().flat_map(|row| match row {
-            Row::Message { images, .. } => images.to_vec(),
-            _ => Vec::new(),
-        });
+    pub(crate) fn images_in_rows(&self, cx: &App) -> Vec<(String, bool)> {
+        let held = self.images(cx).sent.borrow();
+        let images = self
+            .conversation
+            .read(cx)
+            .rows()
+            .iter()
+            .flat_map(|row| match row {
+                Row::Message { images, .. } => images.to_vec(),
+                _ => Vec::new(),
+            });
         let images = images.map(|image| {
             let is_there = matches!(held.get(&image.id), Some(images::SentImage::Ready(..)));
             (image.id.to_string(), is_there)

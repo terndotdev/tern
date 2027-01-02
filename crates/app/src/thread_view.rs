@@ -1,44 +1,37 @@
 //! The conversation of the open thread.
 
-use std::collections::{HashMap, HashSet};
-
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_composer::composer_attachments::Staged;
 use tern_composer::drafts::Draft;
 use tern_composer_view::composer::Composer;
 use tern_composer_view::text as composer_text;
-use tern_conversation::facts::{Facts, Silence};
-use tern_conversation::outbox::Outbox;
-use tern_core::command::{self, Attempt};
+use tern_conversation::facts::Facts;
 use tern_git::changes::{self, TurnChanges};
 use tern_l10n::Locale;
-use tern_protocol::ids::{MessageId, RunId, RuntimeRequestId, ThreadId, TurnItemId};
-use tern_protocol::mcp::McpSignInStartInput;
-use tern_protocol::thread::{
-    ApprovalDecision, CommandOutputFrame, ThreadHistoryPage, ThreadStreamItem, TurnItem,
-};
+use tern_protocol::ids::{MessageId, RunId, ThreadId, TurnItemId};
+use tern_protocol::thread::{CommandOutputFrame, ThreadHistoryPage, ThreadStreamItem, TurnItem};
 
 use crate::prefs::{self, Prefs};
 use crate::state::{self, OpenTalk, Sought, Starts, StreamId, TalkAsk, TalkChange};
-use crate::workspace::{McpSignIns, shown_title};
+use crate::workspace::shown_title;
 use tern_connections_view::folder_change;
 use tern_conversation_view::text::t;
 use tern_preview_view::pages::Pages;
-use tern_ui::{Sends, text};
+use tern_providers_view::host::AccountsShown;
+use tern_scheduled_view::host::ScheduledTasksShown;
+use tern_ui::Sends;
+use tern_ui::scroller::ScrollerState;
 
 pub use tern_composer_view::catalog::CommandCatalog;
 use tern_conversation_view::blank::{self, Blank};
-use tern_conversation_view::changes as changes_card;
 use tern_conversation_view::conversation::{self, Conversation, finding};
-use tern_conversation_view::images::{self, ImageAsk, ImageHost, Images};
+use tern_conversation_view::images::{self, ImageAsk, Images};
 use tern_conversation_view::question_banner;
 use tern_conversation_view::rows::Row;
 pub(crate) use tern_conversation_view::rows::{GUTTER, in_lane};
-use tern_conversation_view::steps::{self, Need};
-use tern_conversation_view::{answers, approvals, older, turns, user_messages, viewer};
+use tern_conversation_view::viewer;
 
 pub const COMPOSER_INPUT_CONTEXT: &str = "Composer > Input";
 
@@ -47,12 +40,10 @@ mod composer;
 pub mod controls;
 mod find;
 mod limit_recovery;
-mod menus;
 mod pages;
 pub(crate) mod perf;
 mod queue;
 mod requests;
-mod rewind;
 mod rows;
 mod sending;
 mod talk;
@@ -65,27 +56,18 @@ pub struct ThreadView {
     talk: talk::Given,
     /// The thread on screen. Stream items of any other thread are stale.
     open: Option<ThreadId>,
-    /// Whether the view shows a side chat in the panel, which cannot start
-    /// side chats of its own.
-    side_pane: bool,
     /// The thread on screen as its stream builds it, with its rows and what
     /// is open in them.
-    conversation: Conversation,
+    conversation: Entity<Conversation>,
     /// What the user types and attaches.
     composer: Entity<Composer>,
-    /// The images sent messages carry, as fetched.
-    images: Images,
     /// The pages agents show in the conversation.
     pages: Entity<Pages>,
-    /// Whether the thread's provider can rewind a conversation.
-    rewind_supported: bool,
     /// Whether the server starts threads without a project.
     offers_no_project: bool,
     /// The question banner's focus, which a click on it takes from the
     /// composer so the digit keys pick its options.
     question_focus: FocusHandle,
-    /// Loads older rows when the user scrolls near the top.
-    _scrolling: Subscription,
     /// The room of the thread panel's card, pinned right of the view, which
     /// the conversation's list reaches under. The workspace sets it as it
     /// draws, and a change of it draws the view again too.
@@ -97,8 +79,6 @@ pub struct ThreadView {
     /// Has the conversation look as the settings say, and leave out the notices hidden.
     _prefs: Subscription,
     controls: controls::Given,
-    /// Redraws the MCP notices when a sign-in moves on.
-    _mcp_sign_ins: Subscription,
     /// Who hears what it asks.
     asks: Sends<PaneAsk>,
 }
@@ -107,10 +87,10 @@ pub struct ThreadView {
 pub enum PaneAsk {
     /// What the user asks of an image.
     Image(ImageAsk),
-    /// To open the menu of a message over it, at this position.
-    Menu(Entity<PopupMenu>, Point<Pixels>),
-    /// To fetch the bytes of this stored attachment, for a sent image or an agent's page.
+    /// To fetch the bytes of this stored attachment, for an agent's page.
     LoadAttachment(String),
+    /// What the rows ask, by the stream that they were drawn for, once there is one.
+    Conversation(Option<StreamId>, conversation::Ask),
     /// What the user asks of the conversation, by the stream it was drawn for.
     Talk(StreamId, TalkAsk),
     /// The user edits the queued message that starts `run` in the composer, which `held` this.
@@ -121,33 +101,11 @@ pub enum PaneAsk {
     },
     /// They end the edit without saving it.
     CancelEdit(StreamId),
-    /// The server's copies of these messages show now.
-    Echoed(Vec<MessageId>),
     /// The project of the thread on screen, to point at the folder it was
     /// moved to.
     ChangeProjectFolder,
     /// The new thread on screen, without its project.
     StartWithoutProject,
-    /// A stored file a message carries, by its id and name, to open in the
-    /// file panel.
-    OpenAttachment(String, String),
-    /// A turn item to fetch whole, for what the stream left out.
-    FetchItem(ThreadId, TurnItemId),
-    /// A running command whose output to stream.
-    FollowOutput(ThreadId, TurnItemId),
-    /// A new thread to fork from a thread at the end of a run.
-    Fork(ThreadId, RunId),
-    /// A code block's shell command to run in a terminal of the thread on
-    /// screen.
-    RunInTerminal(String),
-    /// The page of a thread's conversation before a cursor, to fetch.
-    LoadOlder(ThreadId, String),
-    /// The changes of a turn, by its turn count, to show beside the
-    /// conversation.
-    ShowChanges(u64),
-    /// An agent's MCP server to sign in to, from the notice that asked,
-    /// with when the notice was raised.
-    McpSignIn(McpSignInStartInput, Option<String>),
 }
 
 /// The widest the conversation and the composer grow, as the chat width
@@ -165,12 +123,9 @@ pub fn init(cx: &mut App) {
 }
 
 impl ThreadView {
-    pub(super) fn subagents(&self) -> &[tern_protocol::thread::Subagent] {
-        self.conversation
-            .thread
-            .projection
-            .as_ref()
-            .map_or(&[], |projection| projection.subagents.as_slice())
+    pub(super) fn subagents<'a>(&self, cx: &'a App) -> &'a [tern_protocol::thread::Subagent] {
+        let projection = self.conversation.read(cx).thread.projection.as_ref();
+        projection.map_or(&[], |projection| projection.subagents.as_slice())
     }
 
     /// Puts the caret in the composer.
@@ -180,78 +135,73 @@ impl ThreadView {
     }
 
     pub fn new(asks: Sends<PaneAsk>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let locale = text::locale(cx);
-        let conversation = Conversation::new(
-            locale,
-            prefs::get(cx).muted_mcp_notices,
-            uses::look(cx),
-            &uses::USES,
-            cx,
-        );
         let composer = composer::new(window, cx);
         let home = composer.read(cx).field().focus_handle(cx);
-        let (scroller, fetch) = (
-            conversation.scroller().clone(),
-            asks.with(PaneAsk::LoadAttachment),
-        );
-        let pages = cx.new(|_| Pages::new(scroller, fetch, home));
-        // The rows draw them, so they are drawn again with them.
+        let scroller = cx.new(|cx| ScrollerState::new(0, cx));
+        let (list, fetch) = (scroller.clone(), asks.with(PaneAsk::LoadAttachment));
+        let pages = cx.new(|_| Pages::new(list, fetch, home.clone()));
+        let setup = conversation::Setup {
+            scroller: scroller.clone(),
+            look: uses::look(cx),
+            muted_notices: prefs::get(cx).muted_mcp_notices,
+            uses: &uses::USES,
+            images: asks.with(PaneAsk::Image),
+            home,
+            on_read: pages::follow(&pages),
+        };
+        let conversation = cx.new(|cx| Conversation::new(setup, cx));
+        // The view draws both, so it is drawn again with them.
+        cx.observe(&conversation, |_, _, cx| cx.notify()).detach();
         cx.observe(&pages, |_, _, cx| cx.notify()).detach();
-        // The scroller tells its observers of every scroll and of rows that
-        // no longer fill it, which is the moment to see whether the top is
-        // near or older rows are wanted to fill the view.
-        let scrolling = cx.observe(conversation.scroller(), |this, _, cx| {
-            conversation::load_older_near_top(this, cx);
+        cx.observe(&scroller, |this, _, cx| {
             this.pages.update(cx, |pages, cx| pages.scrolled(cx));
-            // The jump button shows once the reader scrolls away from the
-            // newest row.
+        })
+        .detach();
+        let prefs_changes = cx.observe_global::<Prefs>(|this, cx| {
+            let (look, muted) = (uses::look(cx), prefs::get(cx).muted_mcp_notices);
+            this.conversation.update(cx, |conversation, cx| {
+                conversation.set_muted_notices(&muted, cx);
+                conversation.set_look(look, cx);
+            });
+            // The keys that it says are among them too.
             cx.notify();
         });
-        let prefs_changes = cx.observe_global::<Prefs>(move |this: &mut Self, cx| {
-            let prefs = prefs::get(cx);
-            if this
-                .conversation
-                .set_muted_notices(&prefs.muted_mcp_notices)
-            {
-                this.set_rows(cx);
-                cx.notify();
-            }
-            if this.conversation.set_look(uses::look(cx), cx) {
-                cx.notify();
-            }
-        });
-        // Each notice says where its sign-in is, wherever it was started.
-        let mcp_sign_ins = cx.observe_global::<McpSignIns>(|this: &mut Self, cx| {
-            this.set_rows(cx);
-            cx.notify();
-        });
-        Self {
+        // The rows say which accounts there are to switch to, and which task sent a message.
+        cx.observe_global::<AccountsShown>(|_, cx| cx.notify())
+            .detach();
+        cx.observe_global::<ScheduledTasksShown>(|_, cx| cx.notify())
+            .detach();
+        let mut view = Self {
             talk: talk::Given::nothing(),
             open: None,
-            side_pane: false,
-            rewind_supported: true,
             offers_no_project: false,
             conversation,
             composer,
-            images: Images {
-                asks: asks.with(PaneAsk::Image),
-                sent: attach::SentImages::default(),
-            },
             pages,
             question_focus: cx.focus_handle(),
-            _scrolling: scrolling,
             card_room: px(0.),
             above: px(0.),
             _prefs: prefs_changes,
             controls: controls::Given::default(),
-            _mcp_sign_ins: mcp_sign_ins,
             asks,
-        }
+        };
+        view.ask_by(None, cx);
+        view
     }
 
-    /// Makes the view the side chat pane's, which starts no side chats.
-    pub fn set_side_pane(&mut self) {
-        self.side_pane = true;
+    /// Makes the view that of the panel beside the thread on screen.
+    pub fn set_side_pane(&mut self, cx: &mut Context<Self>) {
+        self.conversation
+            .update(cx, |conversation, _| conversation.set_side(true));
+    }
+
+    /// Follows `stream`, which the conversation names in what it asks.
+    fn ask_by(&mut self, stream: Option<StreamId>, cx: &mut Context<Self>) {
+        let asks = self
+            .asks
+            .with(move |ask| PaneAsk::Conversation(stream, ask));
+        self.conversation
+            .update(cx, |conversation, _| conversation.ask_by(asks));
     }
 
     /// Goes on with what the window knows now of the thread and its server.
@@ -260,11 +210,27 @@ impl ThreadView {
             can_rewind,
             offers_no_project,
         } = shown;
-        self.set_rewind_supported(*can_rewind, cx);
+        self.conversation.update(cx, |conversation, cx| {
+            conversation.set_can_rewind(*can_rewind, cx);
+        });
         if self.offers_no_project != *offers_no_project {
             self.offers_no_project = *offers_no_project;
             cx.notify();
         }
+    }
+
+    pub fn conversation(&self) -> &Entity<Conversation> {
+        &self.conversation
+    }
+
+    /// What its images go by, which one that shows elsewhere goes by too.
+    pub fn images<'a>(&self, cx: &'a App) -> &'a Images {
+        self.conversation.read(cx).images()
+    }
+
+    /// The stream that it follows.
+    pub fn stream(&self) -> Option<StreamId> {
+        self.talk.stream()
     }
 
     /// The thread on screen, if any.
@@ -273,11 +239,12 @@ impl ThreadView {
     }
 
     /// The conversation on screen, once its stream has caught up.
-    pub(super) fn conversation_for(
+    pub(super) fn conversation_for<'a>(
         &self,
         id: &ThreadId,
-    ) -> Option<&tern_protocol::thread::ThreadProjection> {
-        let Conversation { thread, closed, .. } = &self.conversation;
+        cx: &'a App,
+    ) -> Option<&'a tern_protocol::thread::ThreadProjection> {
+        let Conversation { thread, closed, .. } = self.conversation.read(cx);
         if self.open.as_ref() != Some(id) || closed.is_some() || !thread.synchronized {
             return None;
         }
@@ -286,49 +253,41 @@ impl ThreadView {
 
     /// Shows tern's text in `locale`, rebuilding what was built in another.
     pub fn relocalize(&mut self, locale: Locale, window: &mut Window, cx: &mut Context<Self>) {
-        self.conversation.locale = locale;
-        self.conversation.relocalize_find(locale, window, cx);
-        self.set_rows(cx);
-        cx.notify();
+        self.conversation.update(cx, |conversation, cx| {
+            conversation.relocalize(locale, window, cx);
+        });
     }
 
     /// The list of the open thread's rows.
     #[cfg(test)]
-    pub fn scroller(&self) -> &Entity<tern_ui::scroller::ScrollerState> {
-        self.conversation.scroller()
+    pub fn scroller<'a>(&self, cx: &'a App) -> &'a Entity<ScrollerState> {
+        self.conversation.read(cx).scroller()
     }
 
     /// What the open thread's turns changed, latest first.
-    pub fn turn_changes(&self) -> Vec<TurnChanges> {
-        self.conversation
-            .thread
-            .projection
-            .as_ref()
-            .map(|projection| changes::turns(&projection.checkpoints))
-            .unwrap_or_default()
+    pub fn turn_changes(&self, cx: &App) -> Vec<TurnChanges> {
+        let projection = self.conversation.read(cx).thread.projection.as_ref();
+        let turns = projection.map(|projection| changes::turns(&projection.checkpoints));
+        turns.unwrap_or_default()
     }
 
     /// A key that changes each time the agent may have changed the open
     /// thread's files.
-    pub fn folder_change_key(&self) -> Option<String> {
-        tern_conversation::folder_changes::key(self.conversation.thread.projection.as_ref()?)
+    pub fn folder_change_key(&self, cx: &App) -> Option<String> {
+        let projection = self.conversation.read(cx).thread.projection.as_ref();
+        tern_conversation::folder_changes::key(projection?)
     }
 
     /// The provider's own id of the open thread's conversation, once known.
-    pub fn provider_session_id(&self) -> Option<String> {
-        self.conversation
-            .thread
-            .provider_session_id()
-            .map(str::to_owned)
+    pub fn provider_session_id(&self, cx: &App) -> Option<String> {
+        let thread = &self.conversation.read(cx).thread;
+        thread.provider_session_id().map(str::to_owned)
     }
 
     /// Takes in that the project in the folder `old` is in `new` now.
     pub fn follow_folder(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
-        if self
-            .conversation
-            .folder()
-            .is_some_and(|folder| folder == old)
-        {
+        let folder = self.conversation.read(cx).folder();
+        if folder.is_some_and(|folder| folder == old) {
             self.set_folder(Some(new.to_owned()), cx);
         }
         cx.notify();
@@ -336,23 +295,8 @@ impl ThreadView {
 
     /// Whether the server ended the open thread's stream.
     #[cfg(test)]
-    pub(crate) fn is_closed(&self) -> bool {
-        self.conversation.closed.is_some()
-    }
-
-    /// Continues `run`, which a server restart cancelled: the Retry on its
-    /// notice. The button spins until the continuation starts or the server
-    /// refuses it.
-    pub(super) fn retry_restarted_run(&mut self, run: RunId, cx: &mut Context<Self>) {
-        let Some(thread) = self.open.clone() else {
-            return;
-        };
-        if !self.conversation.begin_retry(run.clone()) {
-            return;
-        }
-        self.dispatch(command::continue_restarted_run(thread, run), cx);
-        self.set_rows(cx);
-        cx.notify();
+    pub(crate) fn is_closed(&self, cx: &App) -> bool {
+        self.conversation.read(cx).closed.is_some()
     }
 
     /// Shows what `talk` names, empty until its first snapshot lands.
@@ -363,7 +307,7 @@ impl ThreadView {
             stream,
             place: _,
         } = talk;
-        self.talk.follow(stream);
+        self.follow(stream, cx);
         self.go(thread, cx);
     }
 
@@ -372,34 +316,22 @@ impl ThreadView {
         if self.open == thread {
             return;
         }
-        self.conversation.queue_show_all = false;
-        self.conversation.queue_open.clear();
-        // Find belongs to the thread it was opened in.
-        self.conversation.drop_find();
-        self.open = thread;
-        self.leave_sent_images();
-        self.reset(cx);
-        // Another thread opens at its newest row, wherever the reader was in
-        // the one before.
+        self.open = thread.clone();
         self.conversation
-            .scroller()
-            .update(cx, |scroller, cx| scroller.scroll_to_end(cx));
+            .update(cx, |conversation, cx| conversation.go(thread, cx));
     }
 
-    /// Forgets what the thread held. After a reconnect the server sends a new
-    /// snapshot, and until then the old conversation may be out of date.
+    /// Forgets what the thread held, as its conversation does.
     pub fn reset(&mut self, cx: &mut Context<Self>) {
-        self.conversation.scroller().read(cx).cancel_drag();
-        self.conversation.reset();
-        self.retry_sent_images();
-        self.set_rows(cx);
-        cx.notify();
+        self.conversation
+            .update(cx, |conversation, cx| conversation.reset(cx));
     }
 
     /// The agent's newest task list in the open thread, for the thread panel.
-    pub(crate) fn task_list(&self) -> Option<Vec<tern_protocol::thread::PlanStep>> {
+    pub(crate) fn task_list(&self, cx: &App) -> Option<Vec<tern_protocol::thread::PlanStep>> {
         self.open.as_ref()?;
-        self.conversation.thread.task_list().map(<[_]>::to_vec)
+        let thread = &self.conversation.read(cx).thread;
+        thread.task_list().map(<[_]>::to_vec)
     }
 
     /// Takes in what the server sent of `thread`, and gives what the state has to hear of it
@@ -416,23 +348,17 @@ impl ThreadView {
         let _span = crate::perf::span("thread item");
         let snapshot = matches!(item, ThreadStreamItem::Snapshot { .. });
         let changes_facts = Facts::follow(&item);
-        self.conversation.thread.apply(item);
+        self.conversation
+            .update(cx, |conversation, cx| conversation.apply(item, cx));
+        let conversation = self.conversation.read(cx);
         if snapshot {
-            // It drops a page still on its way, so none would go on to a
-            // question picked on the rail.
-            self.conversation.stay_here(cx);
-            self.set_rows(cx);
             crate::perf::mark_with(|| {
-                format!("thread snapshot, {} rows", self.conversation.rows().len())
+                format!("thread snapshot, {} rows", conversation.rows().len())
             });
-        } else {
-            self.conversation.stale = true;
         }
-        cx.notify();
         if changes_facts {
-            let context = self.conversation.context_usage().cloned();
-            self.talk
-                .tell(Facts::of(&self.conversation.thread, context))
+            let context = conversation.context_usage().cloned();
+            self.talk.tell(Facts::of(&conversation.thread, context))
         } else {
             None
         }
@@ -441,21 +367,24 @@ impl ThreadView {
     /// Rebuilds the rows after the stream items that arrived together, and gives what the state
     /// has to hear of what was read with them, also where something had the rows read before.
     pub fn flush_rows(&mut self, cx: &mut Context<Self>) -> Option<TalkChange> {
-        if self.conversation.stale {
-            self.set_rows(cx);
+        if self.conversation.read(cx).stale {
+            let _span = crate::perf::span("rows");
+            self.conversation
+                .update(cx, |conversation, cx| conversation.flush_rows(cx));
         }
-        self.tell_context()
+        self.tell_context(cx)
     }
 
     /// What the state has to hear as the rows were read.
-    fn tell_context(&mut self) -> Option<TalkChange> {
-        self.talk.tell_context(self.conversation.context_usage())
+    fn tell_context(&mut self, cx: &App) -> Option<TalkChange> {
+        let context = self.conversation.read(cx).context_usage();
+        self.talk.tell_context(context)
     }
 
     pub fn close(&mut self, thread: &ThreadId, reason: String, cx: &mut Context<Self>) {
         if self.open.as_ref() == Some(thread) {
-            self.conversation.closed = Some(reason.into());
-            cx.notify();
+            self.conversation
+                .update(cx, |conversation, cx| conversation.close(reason, cx));
         }
     }
 }
@@ -479,10 +408,11 @@ fn start_without_project(cx: &mut Context<ThreadView>) -> AnyElement {
 
 impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let look = self.conversation.look();
+        let conversation = self.conversation.read(cx);
+        let look = conversation.look();
         let width = look.width;
-        // A message just sent shows at once, before the thread has loaded
-        // or, for a new thread, before it exists.
+        let (gutter, side) = (conversation.gutter(), conversation.is_side());
+        let closed = conversation.closed.clone();
         let parent = match self.talk.starts() {
             // It is named after the thread it starts from.
             Some(Starts::Subagent(parent)) => parent.as_deref(),
@@ -490,16 +420,22 @@ impl Render for ThreadView {
         };
         let parent = parent.map(|parent| shown_title(parent, cx));
         let blank = match self.talk.starts() {
-            _ if !self.talk.sending().is_empty() => None,
+            // A message just sent shows at once, before the thread has loaded
+            // or, for a new thread, before it exists.
+            _ if conversation.is_sending() => None,
             Some(Starts::InProject(project)) => Some(Blank::NewThread(project)),
             Some(Starts::WithoutProject) => Some(Blank::NewThreadWithoutProject),
             Some(Starts::Subagent(_)) => {
                 Some(Blank::NewSubagent(parent.as_deref().unwrap_or_default()))
             }
-            None => self.conversation.blank(),
+            None => conversation.blank(),
         };
-        let rail =
-            (blank.is_none() && look.rail).then(|| conversation::message_rail(self.above, cx));
+        let conversation = self.conversation.clone();
+        let rail = (blank.is_none() && look.rail).then(|| {
+            conversation.update(cx, |_, cx| {
+                conversation::message_rail(self.above, cx).into_any_element()
+            })
+        });
         let body = match blank {
             Some(blank) => {
                 let offer = (self.offers_no_project && matches!(blank, Blank::NewThread(_)))
@@ -507,12 +443,15 @@ impl Render for ThreadView {
                 blank::blank(blank, offer, cx)
             }
             None => {
-                let painter = Pages::render_painter(&self.pages, cx);
-                conversation::body(self, self.card_room, painter, cx)
+                let parts = conversation::Parts {
+                    beside: self.card_room,
+                    over: Pages::render_painter(&self.pages, cx),
+                    page: pages::drawn_by(&self.pages),
+                };
+                conversation.update(cx, |this, cx| conversation::body(this, parts, cx))
             }
         };
-
-        let texts = conversation::prepare_texts(self, cx);
+        let texts = conversation.update(cx, |this, cx| conversation::prepare_texts(this, cx));
         v_flex()
             .id("thread-view")
             .group(tern_composer_view::attachments::drop_group())
@@ -521,8 +460,9 @@ impl Render for ThreadView {
             .min_h_0()
             .on_action(
                 cx.listener(|this, _: &gpui_kit::component::input::Escape, window, cx| {
-                    if this.conversation.find_open() {
-                        this.close_find(window, cx);
+                    if this.conversation.read(cx).find_open() {
+                        this.conversation
+                            .update(cx, |this, cx| this.close_find(window, cx));
                     } else {
                         cx.propagate();
                     }
@@ -543,20 +483,16 @@ impl Render for ThreadView {
                     .child(body)
                     .children(self.render_find_bar(window, cx)),
             )
-            .children(self.conversation.closed.clone().map(|reason| {
+            .children(closed.map(|reason| {
                 let line = blank::closed_line(reason, width, cx);
-                if self.side_pane {
-                    line
-                } else {
-                    line.px(GUTTER)
-                }
+                if side { line } else { line.px(GUTTER) }
             }))
             // The composer keeps the room the conversation's rows have at
             // their sides, so its edges line up with theirs.
             .child(
                 div()
                     .flex_none()
-                    .px(conversation::Host::gutter(self))
+                    .px(gutter)
                     .child(in_lane(self.render_composer(window, cx), width)),
             )
             .children(rail)

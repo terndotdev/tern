@@ -455,9 +455,9 @@ fn declines_in_scratch(cx: &mut TestAppContext) {
     desk.type_in(&view, "Do this instead");
     desk.press(&view, false);
     assert_eq!(desk.said_once().declines, [request("waits")]);
-    view.read_with(desk.cx, |view, _| {
-        assert!(view.responding(&request("waits")));
-        assert!(!view.responding(&request("late")));
+    view.read_with(desk.cx, |view, cx| {
+        assert!(view.responding(&request("waits"), cx));
+        assert!(!view.responding(&request("late"), cx));
     });
 }
 
@@ -1088,7 +1088,7 @@ fn image_in_scratch(cx: &mut TestAppContext) {
     desk.press(&view, false);
     let said = desk.said_once();
     let shown = |desk: &mut Desk<'_>| {
-        let images = view.read_with(desk.cx, |view, _| view.images_in_rows());
+        let images = view.read_with(desk.cx, |view, cx| view.images_in_rows(cx));
         let [(id, is_there)] = &images[..] else {
             panic!("the message shows once: {images:?}");
         };
@@ -1107,7 +1107,7 @@ fn image_in_scratch(cx: &mut TestAppContext) {
         receive(this, Event::Thread(id("a"), came), cx);
         this.flush_rows(cx);
         let view = this.stage.conversations.main.read(cx);
-        assert_eq!(view.images_in_rows(), [("stored".to_owned(), true)]);
+        assert_eq!(view.images_in_rows(cx), [("stored".to_owned(), true)]);
     });
     assert_eq!(shown(&mut desk), "stored");
     desk.draw();

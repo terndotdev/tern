@@ -53,7 +53,7 @@ fn open_thread(
     let scroller = workspace.update(cx, |this, cx| {
         this.select(Some(ThreadId("a".into())), cx);
         answer(this, "a", &answers(5), cx);
-        this.stage.conversations.main.read(cx).scroller().clone()
+        this.stage.conversations.main.read(cx).scroller(cx).clone()
     });
     for _ in 0..3 {
         draw(cx);
