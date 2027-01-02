@@ -246,6 +246,9 @@ pub struct Turns {
     /// Each thread's latest predicted next prompt (`promptSuggestionStore`), most recently
     /// updated last.
     suggestions: tokio::sync::watch::Sender<Vec<(String, Value)>>,
+    /// The server's `state_dir` and home folder, used to tell whether a thread's project is the
+    /// No project (`launch::is_scratch_root`).
+    scratch_location: OnceLock<(std::path::PathBuf, Option<std::path::PathBuf>)>,
     /// The agent tools' credentials, which sessions get when they open (`mcp`).
     pub mcp: Arc<crate::mcp::Mcp>,
 }
@@ -288,6 +291,7 @@ impl Turns {
             continuations: OnceLock::new(),
             idle_timeout: Mutex::new(None),
             suggestions: tokio::sync::watch::Sender::new(Vec::new()),
+            scratch_location: OnceLock::new(),
             mcp: crate::mcp::Mcp::new(),
         })
     }
@@ -304,6 +308,25 @@ impl Turns {
     /// Hands the effects runner over, which `Threads` provides.
     pub fn set_effects_runner(&self, run: EffectsRunner) {
         let _ = self.run_effects.set(run);
+    }
+
+    /// Tells turns where this server keeps its `state_dir` and home folder so each turn knows
+    /// whether its thread belongs to the No project.
+    pub fn set_scratch_location(
+        &self,
+        state_dir: std::path::PathBuf,
+        home: Option<std::path::PathBuf>,
+    ) {
+        let _ = self.scratch_location.set((state_dir, home));
+    }
+
+    /// Whether `project_root` is this server's No project folder (`launch::is_scratch_root`).
+    pub(crate) fn is_scratch_root(&self, project_root: &str) -> bool {
+        self.scratch_location
+            .get()
+            .is_some_and(|(state_dir, home)| {
+                crate::threads::launch::is_scratch_root(state_dir, home.as_deref(), project_root)
+            })
     }
 
     /// Hands the command sender over, which `Threads` provides.

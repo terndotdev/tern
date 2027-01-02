@@ -185,10 +185,14 @@ pub fn effective_query_policy_key(
     policy: &QueryPolicy,
     overrides: &McpOverrides,
     workspace: Option<&Value>,
+    scratch: bool,
 ) -> String {
     let mut key = Map::new();
     if let Some(workspace) = workspace {
         key.insert("workspace".into(), workspace.clone());
+    }
+    if scratch {
+        key.insert("scratch".into(), json!(true));
     }
     key.insert(
         "runtimePolicy".into(),
@@ -516,19 +520,20 @@ mod tests {
     #[test]
     fn a_live_query_is_reused_only_with_the_same_policy_tools_servers_and_folders() {
         let base = policy(json!({ "runtimeMode": "auto" }));
-        let key = |overrides: &McpOverrides, workspace: Option<&Value>| {
-            effective_query_policy_key(&base, overrides, workspace)
+        let key = |overrides: &McpOverrides, workspace: Option<&Value>, scratch: bool| {
+            effective_query_policy_key(&base, overrides, workspace, scratch)
         };
         let plain = McpOverrides::default();
         let mcp = McpOverrides {
             allowed_tools: Some(vec!["mcp__tern__*".into()]),
             ..McpOverrides::default()
         };
-        assert_eq!(key(&plain, None), key(&plain, None));
-        assert_ne!(key(&plain, None), key(&mcp, None));
+        assert_eq!(key(&plain, None, false), key(&plain, None, false));
+        assert_ne!(key(&plain, None, false), key(&mcp, None, false));
         assert_ne!(
-            key(&plain, None),
-            key(&plain, Some(&json!({ "extraRoots": ["/b"] })))
+            key(&plain, None, false),
+            key(&plain, Some(&json!({ "extraRoots": ["/b"] })), false)
         );
+        assert_ne!(key(&plain, None, false), key(&plain, None, true));
     }
 }

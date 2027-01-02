@@ -13,7 +13,7 @@ use tern_protocol::backup::{
 };
 use tern_server_store::baseline;
 
-use crate::archive::{self, Entry, Manifest};
+use crate::archive::{self, Entry, Manifest, Source};
 use crate::missing::Here;
 use crate::pending::{self, BACKUPS, IMPORTS, Plan};
 use crate::places::{ATTACHMENTS, AgentFolder, DATABASE, Part, SETTINGS, WORKFLOWS};
@@ -198,6 +198,27 @@ impl Backup {
         })
     }
 
+    /// Where restored threads without a project get their empty folders: `~/.tern/scratch`
+    /// when this computer has a home, else `<base>/scratch`.
+    fn scratch_dir(&self) -> PathBuf {
+        match self
+            .home
+            .as_deref()
+            .filter(|home| !home.as_os_str().is_empty())
+        {
+            Some(home) => home.join(".tern").join(SCRATCH),
+            None => self.base.join(SCRATCH),
+        }
+    }
+
+    /// `<base>/scratch`, when the backup was made on this server and that folder is still here.
+    fn earlier_scratch(&self, source: &Source) -> Option<PathBuf> {
+        let same = source.style() == Style::HERE
+            && Style::HERE.rest(&source.base, &self.base.display().to_string()) == Some("");
+        let folder = self.base.join(SCRATCH);
+        (same && folder.is_dir()).then_some(folder)
+    }
+
     /// Where the file's folders are on this computer: the projects where the user says, and
     /// tern's folders and the home folder where they are here.
     fn remap(&self, opened: &Opened, projects: &[BackupFolderMove]) -> Result<Remap, Failure> {
@@ -205,6 +226,27 @@ impl Backup {
         let mut remap = Remap::new(source.style(), Style::HERE);
         for project in projects {
             remap.folder(&project.from, &project.to);
+        }
+        // Threads without a project go on in `~/.tern/scratch` here, whichever of the two places
+        // they worked in. Only on the computer the backup came from do the earlier ones stay,
+        // since the files they made are still there. A project made from such a thread goes
+        // where the user says, as its folder is the longer one.
+        let here_scratch = self.scratch_dir().display().to_string();
+        if self.earlier_scratch(source).is_none() {
+            remap.folder(
+                &join_style(&source.base, SCRATCH, source.style()),
+                &here_scratch,
+            );
+        }
+        if !source.home.is_empty() {
+            remap.folder(
+                &join_style(
+                    &join_style(&source.home, ".tern", source.style()),
+                    SCRATCH,
+                    source.style(),
+                ),
+                &here_scratch,
+            );
         }
         remap.folder(&source.base, &self.base.display().to_string());
         remap.folder(&source.data, &opened.folders.data);
@@ -321,13 +363,22 @@ impl Backup {
         shared_folder(&opened.file(DATABASE), &from)?;
         // Each thread without a project works in a folder of its own, which stayed behind. No
         // agent starts in one that is not there, so it gets an empty one.
-        let scratch = self.base.join(SCRATCH);
-        let shown = scratch.display().to_string();
-        for name in chats::folders_in(&chats::live(&from)?, &shown, Style::HERE)? {
-            let to = scratch.join(&name);
-            if !to.exists() {
-                let empty = private_folder(ready, &format!("{SCRATCH}-{name}"))?;
-                plan.put(Some(empty), to, &format!("{SCRATCH}/{name}"));
+        let scratch = self.scratch_dir();
+        let earlier = self
+            .earlier_scratch(&opened.manifest.source)
+            .filter(|earlier| *earlier != scratch);
+        let places = [
+            Some((scratch, SCRATCH)),
+            earlier.map(|it| (it, "scratch-earlier")),
+        ];
+        for (scratch, kept) in places.into_iter().flatten() {
+            let shown = scratch.display().to_string();
+            for name in chats::folders_in(&chats::live(&from)?, &shown, Style::HERE)? {
+                let to = scratch.join(&name);
+                if !to.exists() {
+                    let empty = private_folder(ready, &format!("{kept}-{name}"))?;
+                    plan.put(Some(empty), to, &format!("{kept}/{name}"));
+                }
             }
         }
         let to = self.database();
@@ -415,19 +466,38 @@ fn ready_app(
     Ok(())
 }
 
+/// Joins `child` to `folder` with `style`'s separator.
+fn join_style(folder: &str, child: &str, style: Style) -> String {
+    let sep = match style {
+        Style::Posix => '/',
+        Style::Windows => '\\',
+    };
+    let trimmed = folder.trim_end_matches(['/', '\\']);
+    format!("{trimmed}{sep}{child}")
+}
+
 /// The projects of the file but for the one tern keeps threads without a project in.
+/// Projects promoted from a scratch thread live *inside* scratch and are ordinary projects,
+/// so only the scratch root itself (`<base>/scratch` or `~/.tern/scratch`) is left out.
 fn projects_in(
     database: &rusqlite::Connection,
     manifest: &Manifest,
     remap: &Remap,
 ) -> Result<Vec<BackupProject>, Failure> {
     let source = &manifest.source;
-    let own = |folder: &str| {
-        (source.style().rest(folder, &source.base)).is_some_and(|inside| !inside.is_empty())
+    let style = source.style();
+    let former_scratch = join_style(&source.base, SCRATCH, style);
+    let home_scratch = (!source.home.is_empty())
+        .then(|| join_style(&join_style(&source.home, ".tern", style), SCRATCH, style));
+    let is_no_project = |folder: &str| {
+        style.rest(folder, &former_scratch) == Some("")
+            || home_scratch
+                .as_deref()
+                .is_some_and(|root| style.rest(folder, root) == Some(""))
     };
     let projects = chats::projects(database)?.into_iter();
     let shown = projects
-        .filter(|(_, from)| !own(from))
+        .filter(|(_, from)| !is_no_project(from))
         .map(|(title, from)| {
             let to = remap.text(&from).unwrap_or_else(|| from.clone());
             BackupProject {

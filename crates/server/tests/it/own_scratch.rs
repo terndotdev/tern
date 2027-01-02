@@ -1,7 +1,8 @@
-//! The No project in own mode: clients get it from `projects.ensureScratch`, and its threads each
-//! work in a folder of their own in the base dir's `scratch`. On a database copied from another
-//! base dir it moves into this base's scratch when own mode opens, and a thread launched then
-//! works there, never in the other base.
+//! The No project in own mode: clients get it from `projects.ensureScratch`, and its new
+//! threads each work in a folder of their own in `~/.tern/scratch` (or `<base dir>/scratch`
+//! without a home). Earlier threads stay in `<base dir>/scratch` and keep working alongside new
+//! ones. On a database copied from another base dir it moves into this server's scratch when own
+//! mode opens, and a thread launched then works there, never in the other base.
 
 use std::path::Path;
 
@@ -13,8 +14,8 @@ use tern_server::own::access::{Client, Issue, SESSION_TTL_MS};
 use tern_server_wire::Answer;
 
 use crate::common::{
-    Socket, Streamed, TestResult, call, collect, connect, recorded_git, serve_on_loopback,
-    start_stream,
+    PATIENCE, Socket, Streamed, TestResult, call, collect, connect, fake_provider, recorded_git,
+    scratch_tools, serve_on_loopback, start_stream,
 };
 
 fn exit(answer: Answer) -> TestResult<Value> {
@@ -53,14 +54,15 @@ fn worktree_of(own: &Own, thread_id: &str) -> rusqlite::Result<String> {
 async fn a_copied_no_project_launches_into_this_base() -> TestResult {
     let dir = tempfile::tempdir()?;
     let root = tern_server_files::canonicalize(dir.path())?;
-    let (other, base) = (root.join("other"), root.join("own"));
+    let (other, base, home) = (root.join("other"), root.join("own"), root.join("home"));
     let old = other.join("scratch");
     std::fs::create_dir_all(&old)?;
     std::fs::create_dir_all(&base)?;
+    std::fs::create_dir_all(&home)?;
 
     // The database as a copy from `other` holds it.
     {
-        let own = Own::open(&base, &base)?;
+        let own = Own::open_with(&base, &base, scratch_tools(&home))?;
         own.projects
             .mutate(&json!({
                 "type": "project.create", "commandId": "c-np", "projectId": "np",
@@ -70,8 +72,8 @@ async fn a_copied_no_project_launches_into_this_base() -> TestResult {
             .map_err(|error| format!("seed copied scratch project: {error:?}"))?;
     }
 
-    let own = Own::open(&base, &base)?;
-    let scratch = base.join("scratch");
+    let own = Own::open_with(&base, &base, scratch_tools(&home))?;
+    let scratch = home.join(".tern").join("scratch");
     let project_root: String = own.db.read(|tx| {
         tx.query_row(
             "SELECT workspace_root FROM projection_projects WHERE project_id = 'np'",
@@ -142,14 +144,19 @@ async fn session(own: &Own, port: u16, scopes: &[&str]) -> TestResult<Socket> {
     connect(&format!("ws://127.0.0.1:{port}/ws"), &issued.token).await
 }
 
-/// `scratchWorkspaceRoot` in the config a new client reads.
-async fn advertised(own: &Own, port: u16) -> TestResult<Value> {
+/// The config snapshot a new client reads from `subscribeServerConfig`.
+async fn config_snapshot(own: &Own, port: u16) -> TestResult<Value> {
     let mut socket = session(own, port, &["orchestration:read"]).await?;
     start_stream(&mut socket, 1, SUBSCRIBE_SERVER_CONFIG, &json!({})).await?;
     let mut config = Streamed::default();
     collect(&mut socket, 1, &mut config, |items| !items.is_empty()).await?;
     let snapshot = config.items.first().ok_or("no config snapshot")?;
-    Ok(snapshot["config"]["scratchWorkspaceRoot"].clone())
+    Ok(snapshot["config"].clone())
+}
+
+/// `scratchWorkspaceRoot` in the config a new client reads.
+async fn advertised(own: &Own, port: u16) -> TestResult<Value> {
+    Ok(config_snapshot(own, port).await?["scratchWorkspaceRoot"].clone())
 }
 
 fn projects(own: &Own) -> rusqlite::Result<Vec<String>> {
@@ -163,10 +170,13 @@ fn projects(own: &Own) -> rusqlite::Result<Vec<String>> {
 #[tokio::test(flavor = "multi_thread")]
 async fn clients_start_threads_without_a_project() -> TestResult {
     let dir = tempfile::tempdir()?;
-    let base = tern_server_files::canonicalize(dir.path())?;
-    let own = Own::open(&base, &base)?;
+    let root = tern_server_files::canonicalize(dir.path())?;
+    let (base, home) = (root.join("own"), root.join("home"));
+    std::fs::create_dir_all(&base)?;
+    std::fs::create_dir_all(&home)?;
+    let own = Own::open_with(&base, &base, scratch_tools(&home))?;
     let port = serve_on_loopback(own.clone()).await?.port();
-    let scratch = base.join("scratch");
+    let scratch = home.join(".tern").join("scratch");
     assert_eq!(advertised(&own, port).await?, json!(scratch));
 
     // Reading is not enough, and nothing is made for a client that may only read.
@@ -210,12 +220,105 @@ async fn clients_start_threads_without_a_project() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_base_folder_in_a_repository_offers_no_threads_without_a_project() -> TestResult {
+async fn without_a_home_threads_without_a_project_stay_in_the_base_dir() -> TestResult {
     let dir = tempfile::tempdir()?;
-    let base = dir.path().join("data");
-    std::fs::create_dir(&base)?;
-    recorded_git(dir.path(), &["init", "--quiet"])?;
-    let own = Own::open(&base, &base)?;
+    let base = tern_server_files::canonicalize(dir.path())?;
+    let mut tools = scratch_tools(&base);
+    tools.env.push(("HOME".into(), None));
+    let own = Own::open_with(&base, &base, tools)?;
+    let port = serve_on_loopback(own.clone()).await?.port();
+    let scratch = base.join("scratch");
+    assert_eq!(advertised(&own, port).await?, json!(scratch));
+    let mut socket = session(&own, port, &["orchestration:operate"]).await?;
+    let ensured = call(&mut socket, 2, ENSURE_SCRATCH, &json!({})).await?;
+    let project = ensured["value"]["projectId"].clone();
+    let mut input = launch("l-no-home", json!({ "type": "root" }));
+    input["projectId"] = project;
+    let launched = call(&mut socket, 3, "orchestration.launchThread", &input).await?;
+    let thread = launched["value"]["threadId"]
+        .as_str()
+        .ok_or("no thread id")?;
+    let folder = worktree_of(&own, thread)?;
+    assert_eq!(Path::new(&folder).parent(), Some(scratch.as_path()));
+    assert!(Path::new(&folder).is_dir());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn earlier_scratch_threads_stay_in_place_and_new_ones_go_to_home_scratch() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let root = tern_server_files::canonicalize(dir.path())?;
+    let (base, home) = (root.join("own"), root.join("home"));
+    std::fs::create_dir_all(&base)?;
+    std::fs::create_dir_all(&home)?;
+
+    // First start without a home simulates an earlier tern that kept No project in `<base>/scratch`.
+    let old_thread_id: String;
+    let old_folder: String;
+    {
+        let mut no_home = scratch_tools(&home);
+        no_home.env.push(("HOME".into(), None));
+        let own = Own::open_with(&base, &base, no_home)?;
+        let np = own.projects.ensure_scratch().await?;
+        let mut input = launch("l-old", json!({ "type": "root" }));
+        input["projectId"] = json!(np);
+        let launched = exit(own.threads.launch(&input).await)?;
+        old_thread_id = launched["threadId"]
+            .as_str()
+            .ok_or("no thread id")?
+            .to_owned();
+        old_folder = worktree_of(&own, &old_thread_id)?;
+        assert_eq!(
+            Path::new(&old_folder).parent(),
+            Some(base.join("scratch").as_path())
+        );
+    }
+
+    // Reopen with a home: one No project, pointing at `~/.tern/scratch`; old thread stays put,
+    // new thread lands in `~/.tern/scratch`; a second start keeps the same single No project.
+    let home_scratch = home.join(".tern").join("scratch");
+    let new_thread_id: String;
+    {
+        let own = Own::open_with(&base, &base, scratch_tools(&home))?;
+        assert_eq!(projects(&own)?.len(), 1);
+        let np = own.projects.ensure_scratch().await?;
+        assert_eq!(projects(&own)?, std::slice::from_ref(&np));
+        assert_eq!(worktree_of(&own, &old_thread_id)?, old_folder);
+        let mut input = launch("l-new", json!({ "type": "root" }));
+        input["projectId"] = json!(np);
+        let launched = exit(own.threads.launch(&input).await)?;
+        new_thread_id = launched["threadId"]
+            .as_str()
+            .ok_or("no thread id")?
+            .to_owned();
+        let new_folder = worktree_of(&own, &new_thread_id)?;
+        assert_eq!(
+            Path::new(&new_folder).parent(),
+            Some(home_scratch.as_path())
+        );
+        assert!(Path::new(&new_folder).is_dir());
+    }
+    {
+        let own = Own::open_with(&base, &base, scratch_tools(&home))?;
+        assert_eq!(projects(&own)?.len(), 1);
+        assert_eq!(worktree_of(&own, &old_thread_id)?, old_folder);
+        assert_eq!(
+            Path::new(&worktree_of(&own, &new_thread_id)?).parent(),
+            Some(home_scratch.as_path())
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_home_folder_in_a_repository_offers_no_threads_without_a_project() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let root = tern_server_files::canonicalize(dir.path())?;
+    let (base, home) = (root.join("data"), root.join("home"));
+    std::fs::create_dir_all(&base)?;
+    std::fs::create_dir_all(&home)?;
+    recorded_git(&home, &["init", "--quiet"])?;
+    let own = Own::open_with(&base, &base, scratch_tools(&home))?;
     let port = serve_on_loopback(own.clone()).await?.port();
     assert_eq!(advertised(&own, port).await?, Value::Null);
     let mut socket = session(&own, port, &["orchestration:operate"]).await?;
@@ -224,6 +327,44 @@ async fn a_base_folder_in_a_repository_offers_no_threads_without_a_project() -> 
     assert_eq!(error["_tag"], "OrchestrationDispatchCommandError");
     assert!(error["message"].to_string().contains("Git repository"));
     assert!(projects(&own)?.is_empty());
-    assert!(!base.join("scratch").exists());
+    assert!(!home.join(".tern").join("scratch").exists());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_without_a_project_is_told_what_its_folder_is() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let root = tern_server_files::canonicalize(dir.path())?;
+    let (base, home) = (root.join("own"), root.join("home"));
+    std::fs::create_dir_all(&base)?;
+    std::fs::create_dir_all(&home)?;
+    let own = Own::open_with(&base, &base, scratch_tools(&home))?;
+    let mut turns = fake_provider::controlled(&own);
+    let port = serve_on_loopback(own.clone()).await?.port();
+
+    let mut operate = session(&own, port, &["orchestration:operate"]).await?;
+    let ensured = call(&mut operate, 1, ENSURE_SCRATCH, &json!({})).await?;
+    let no_project_id = ensured["value"]["projectId"].clone();
+    let mut launch_input = launch("l-told", json!({ "type": "root" }));
+    launch_input["projectId"] = no_project_id;
+    let launched = call(&mut operate, 2, "orchestration.launchThread", &launch_input).await?;
+    let thread_id = launched["value"]["threadId"]
+        .as_str()
+        .ok_or("no thread id")?
+        .to_owned();
+
+    let started = call(
+        &mut operate,
+        3,
+        "orchestration.dispatchCommand",
+        &crate::common::replay::message(&thread_id, 1),
+    )
+    .await?;
+    assert_eq!(started["_tag"], "Success", "{started}");
+    let turn = tokio::time::timeout(PATIENCE, turns.recv())
+        .await?
+        .ok_or("turn never arrived")?;
+    assert_eq!(turn.input["runtimePolicy"]["scratch"], json!(true));
+    turn.finish("completed").await?;
     Ok(())
 }

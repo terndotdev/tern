@@ -382,8 +382,7 @@ impl Own {
         let shell = shell::Shell::new(db.clone(), legacy.clone(), enrichment);
         let vcs = vcs::Vcs::new(db.clone(), settings.clone(), source_control.clone());
         let issue_states = issue_states(db.clone(), source_control.clone());
-        let scheduled_tasks =
-            scheduled_tasks::ScheduledTasks::new(db.clone(), threads.clone(), state.clone());
+        let scheduled_tasks = scheduled_tasks::ScheduledTasks::new(db.clone(), threads.clone());
         let (workflows, workflow_worktrees) = {
             use scheduled_tasks::workflows::{
                 agent, builtin, engine, store::WorkflowStore, workspace,

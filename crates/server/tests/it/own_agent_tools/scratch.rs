@@ -109,7 +109,7 @@ async fn an_outside_client_needs_no_project_but_may_not_only_read() -> TestResul
     let denied = refusal(&reader.invoke(TOOL, input.clone(), &[]).await?)?;
     assert_eq!(denied["message"], "This MCP client has read-only access.");
     assert!(no_projects(&own)?.is_empty());
-    assert!(!base.path().join("scratch").exists());
+    assert!(!base.path().join(".tern").join("scratch").exists());
 
     let mut writer = client_with_scope(&own, port, "orchestration:operate")?;
     writer.open().await?;
@@ -122,6 +122,9 @@ async fn an_outside_client_needs_no_project_but_may_not_only_read() -> TestResul
 
     let reply = writer.invoke(TOOL, input, &[]).await?;
     let launched = folder(&own, success(&reply))?;
-    assert_eq!(launched.parent(), Some(&*base.path().join("scratch")));
+    assert_eq!(
+        launched.parent(),
+        Some(&*base.path().join(".tern").join("scratch"))
+    );
     Ok(())
 }

@@ -147,6 +147,8 @@ pub struct TurnStart {
     pub effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collaboration_mode: Option<CollaborationMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub additional_context: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 #[derive(Serialize)]

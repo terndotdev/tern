@@ -390,6 +390,9 @@ pub struct OptionsInput<'a> {
     /// The runtime policy's `workspace`: the thread's other folders, listed in the system
     /// prompt and granted as directories.
     pub workspace: Option<&'a Value>,
+    /// Whether the thread belongs to the No project, so its system prompt explains the scratch
+    /// folder.
+    pub scratch: bool,
     pub attachments_dir: Option<&'a str>,
     /// The folder of the skills the user writes in tern, whose `.claude/skills` Claude reads as
     /// an additional directory's.
@@ -642,6 +645,9 @@ pub fn query_start(input: &OptionsInput<'_>) -> QueryStart {
     if let Some(workspace) = input.workspace {
         runtime_policy.insert("workspace".into(), workspace.clone());
     }
+    if input.scratch {
+        runtime_policy.insert("scratch".into(), json!(true));
+    }
     let runtime_policy = Value::Object(runtime_policy);
     let mut append = build_runtime_instructions(&RuntimeInstructionsInput {
         harness: "Claude Code",
@@ -774,6 +780,7 @@ mod tests {
             resume_session_at: None,
             cwd: Some("/workspace"),
             workspace: None,
+            scratch: false,
             attachments_dir: None,
             custom_skills_dir: None,
             settings,
@@ -1101,6 +1108,24 @@ mod tests {
         assert_eq!(
             merged.map(|merged| merged["hooks"].clone()),
             Some(json!({ "Stop": ["own", "tern"], "PreToolUse": ["own"] }))
+        );
+    }
+
+    #[test]
+    fn scratch_threads_carry_the_scratch_workspace_instructions() {
+        let selection = selection();
+        let plain = query_start(&input(&selection, None));
+        let plain_append = plain.options["systemPrompt"]["append"].as_str().unwrap();
+        assert!(!plain_append.contains("<scratch_workspace>"));
+
+        let scratch = query_start(&OptionsInput {
+            scratch: true,
+            ..input(&selection, None)
+        });
+        let scratch_append = scratch.options["systemPrompt"]["append"].as_str().unwrap();
+        assert!(
+            scratch_append
+                .contains(tern_server_provider::instructions::SCRATCH_WORKSPACE_INSTRUCTIONS)
         );
     }
 }

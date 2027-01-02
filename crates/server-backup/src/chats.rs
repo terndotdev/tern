@@ -128,7 +128,9 @@ pub fn projects(connection: &Connection) -> Result<Vec<(String, String)>, Failur
     read().map_err(unreadable)
 }
 
-/// The names of the folders directly in `folder` that threads work in, both written in `style`.
+/// The names of the folders directly in `folder` that threads without a project work in, both
+/// written in `style`. A folder owned by a live project (such as a thread promoted to a project)
+/// is left out so restore treats it as a project's folder, not an empty scratch thread folder.
 /// Each is there once, also when Windows knows one by names in other cases.
 pub fn folders_in(
     connection: &Connection,
@@ -145,16 +147,28 @@ pub fn folders_in(
             .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<String>>>()
     };
+    let normalize = |name: &str| match style {
+        Style::Windows => name.to_lowercase(),
+        Style::Posix => name.to_owned(),
+    };
+    let project_names: std::collections::HashSet<String> = projects(connection)?
+        .into_iter()
+        .filter_map(|(_, root)| {
+            style
+                .rest(&root, folder)
+                .filter(|name| is_portable(name))
+                .map(normalize)
+        })
+        .collect();
     let mut names = BTreeMap::new();
     for path in read().map_err(unreadable)? {
         // More than one name, `..` or a drive's would lead elsewhere.
         let name = style.rest(&path, folder).filter(|name| is_portable(name));
         if let Some(name) = name {
-            let known = match style {
-                Style::Windows => name.to_lowercase(),
-                Style::Posix => name.to_owned(),
-            };
-            names.entry(known).or_insert_with(|| name.to_owned());
+            let known = normalize(name);
+            if !project_names.contains(&known) {
+                names.entry(known).or_insert_with(|| name.to_owned());
+            }
         }
     }
     Ok(names.into_values().collect())

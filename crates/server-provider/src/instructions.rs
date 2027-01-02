@@ -19,6 +19,7 @@ pub use orchestration::{
     tern_orchestration_sections, tern_orchestration_system_prompt,
 };
 pub use runtime::{
-    PULL_REQUEST_LINKING_INSTRUCTIONS, RuntimeInstructionsInput, agent_feedback_instructions,
-    build_runtime_instructions, build_workspace_instructions,
+    PULL_REQUEST_LINKING_INSTRUCTIONS, RuntimeInstructionsInput, SCRATCH_WORKSPACE_INSTRUCTIONS,
+    agent_feedback_instructions, build_runtime_instructions, build_scratch_instructions,
+    build_workspace_instructions,
 };

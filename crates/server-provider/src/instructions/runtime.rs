@@ -24,6 +24,28 @@ Link each PR you create, take over, or push to: link_pull_request, or link_pull_
 If available, call link_issue for each issue you take on or file, even via CLI; skip issues you only read.
 </pull_request_linking>"##;
 
+/// Instructions added only for threads of the No project, whose folder tern created for that
+/// thread alone.
+pub const SCRATCH_WORKSPACE_INSTRUCTIONS: &str = "\
+<scratch_workspace>\n\
+You are working in a folder tern made for this thread alone because the user picked no project. \
+It is not a project of the user's and not tern's source code.\n\
+tern keeps this folder, but the user does not see it in their own folders.\n\
+When what you make here is for keeping, such as a program or a document, say in your answer \
+where the files are. When the user names another place, work there instead. Do not ask about \
+the place for an answer that leaves no files.\n\
+</scratch_workspace>";
+
+/// Returns [`SCRATCH_WORKSPACE_INSTRUCTIONS`] when `runtime_policy` marks a thread of the No
+/// project (`scratch: true`), or `""` otherwise.
+pub fn build_scratch_instructions(runtime_policy: &Value) -> &'static str {
+    if runtime_policy.get("scratch") == Some(&Value::Bool(true)) {
+        SCRATCH_WORKSPACE_INSTRUCTIONS
+    } else {
+        ""
+    }
+}
+
 /// The input of [`build_runtime_instructions`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RuntimeInstructionsInput<'a> {
@@ -81,6 +103,10 @@ pub fn build_runtime_instructions(runtime: &RuntimeInstructionsInput<'_>) -> Str
         .runtime_policy
         .map(build_workspace_instructions)
         .unwrap_or_default();
+    let scratch = runtime
+        .runtime_policy
+        .map(build_scratch_instructions)
+        .unwrap_or_default();
     let linked = if runtime.pull_request_linking == Some(false) {
         runtime_info
     } else {
@@ -89,6 +115,9 @@ pub fn build_runtime_instructions(runtime: &RuntimeInstructionsInput<'_>) -> Str
     let mut parts = vec![linked + &feedback];
     if !workspace.is_empty() {
         parts.push(workspace);
+    }
+    if !scratch.is_empty() {
+        parts.push(scratch.to_owned());
     }
     parts.join("\n\n")
 }
@@ -419,5 +448,26 @@ mod tests {
         assert_eq!(label.chars().count(), 64);
         assert!(label.ends_with('\u{2026}'));
         assert_eq!(folder_label(" \n\t"), "folder");
+    }
+
+    #[test]
+    fn includes_scratch_instructions_only_for_no_project_threads() {
+        let regular = json!({ "cwd": "/work/app" });
+        let scratch = json!({ "cwd": "/home/me/.tern/scratch/2026-12-25-hi-1", "scratch": true });
+        let without = build_runtime_instructions(&RuntimeInstructionsInput {
+            runtime_policy: Some(&regular),
+            ..codex()
+        });
+        let with = build_runtime_instructions(&RuntimeInstructionsInput {
+            runtime_policy: Some(&scratch),
+            ..codex()
+        });
+        assert!(!without.contains("<scratch_workspace>"));
+        assert!(with.contains(SCRATCH_WORKSPACE_INSTRUCTIONS));
+        assert_eq!(build_scratch_instructions(&regular), "");
+        assert_eq!(
+            build_scratch_instructions(&scratch),
+            SCRATCH_WORKSPACE_INSTRUCTIONS
+        );
     }
 }

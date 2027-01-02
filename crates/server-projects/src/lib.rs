@@ -897,6 +897,7 @@ impl Projects {
     ) -> Option<Result<write_file::Written, Value>> {
         let worktrees_dir = server.worktrees_dir();
         let former_worktrees_dir = server.former_worktrees_dir();
+        let former_scratch_dir = server.former_scratch_dir();
         let input = write_file::Input::decode(payload)?;
         let settings = self.settings.current();
         let known = self
@@ -907,6 +908,7 @@ impl Projects {
                     &settings,
                     &worktrees_dir,
                     &former_worktrees_dir,
+                    &former_scratch_dir,
                     home,
                 )
             })

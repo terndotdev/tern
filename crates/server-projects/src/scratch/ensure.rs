@@ -1,14 +1,15 @@
-//! `projects.ensureScratch`: this base dir's No project, whose threads each work in a new folder
-//! of their own directly in `<base dir>/scratch` (`threads::scratch` in `tern-server-threads`).
+//! `projects.ensureScratch`: this server's No project, whose new threads each work in a new
+//! folder of their own directly in `~/.tern/scratch` (or `<base dir>/scratch` without a home,
+//! `threads::scratch` in `tern-server-threads`).
 //!
 //! Ported from `project/ManagedProjectFolders.ts` (`scratchRoot`, `ensureScratchProject`). The
 //! project and its folder are made when someone first asks for them, and asking again answers
 //! with the same project. One deleted since is made anew, as a new project.
 //!
-//! A base dir inside a Git work tree has no No project: its threads would take the repository's
-//! status and checkpoints for their own. Git is asked each time someone wants the project, so
-//! once the repository's `.git` is out of the way, trying again is enough. The config every
-//! client reads as it connects asks only until Git once said there is no repository.
+//! A scratch folder inside a Git work tree has no No project: its threads would take the
+//! repository's status and checkpoints for their own. Git is asked each time someone wants the
+//! project, so once the repository's `.git` is out of the way, trying again is enough. The config
+//! every client reads as it connects asks only until Git once said there is no repository.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -74,15 +75,14 @@ impl fmt::Display for ScratchError {
                 repository,
             } => write!(
                 f,
-                "Threads without a project are off because the server's data folder {base_dir} is \
-                 inside the Git repository {repository}. If that repository was created by \
-                 mistake, move its .git out of the way and try again. Otherwise start tern-server \
-                 on a folder outside it."
+                "Threads without a project are off because {base_dir} is inside the Git \
+                 repository {repository}. If that repository was created by mistake, move its \
+                 .git out of the way and try again."
             ),
             Self::Unchecked { base_dir, cause } => write!(
                 f,
-                "Could not check whether the server's data folder {base_dir} is inside a Git \
-                 repository, where threads cannot start without a project. Try again. ({cause})"
+                "Could not check whether {base_dir} is inside a Git repository, where threads \
+                 cannot start without a project. Try again. ({cause})"
             ),
             Self::Folder { folder, cause } => write!(
                 f,
@@ -130,8 +130,16 @@ impl Projects {
 
     async fn checked_scratch_root(&self) -> Result<PathBuf, ScratchError> {
         let root = self.scratch_folder()?;
-        let base_dir = root.parent().unwrap_or(&root).to_string_lossy();
-        let check = self.threads.worktrees().enclosing_repository(&base_dir);
+        let folder = root.to_string_lossy().into_owned();
+        // `~/.tern/scratch` and `~/.tern` may not exist yet; ask Git about the nearest existing
+        // directory ancestor so a home folder kept in Git is still caught.
+        let probe = root
+            .ancestors()
+            .find(|ancestor| ancestor.is_dir())
+            .unwrap_or(&root)
+            .to_string_lossy()
+            .into_owned();
+        let check = self.threads.worktrees().enclosing_repository(&probe);
         let answer = match tokio::time::timeout(CHECK_TIMEOUT, check).await {
             Ok(answer) => answer.map_err(|error| error.to_string()),
             Err(_) => Err(format!(
@@ -141,14 +149,16 @@ impl Projects {
         };
         self.outside_repository
             .store(matches!(answer, Ok(None)), Ordering::Relaxed);
-        let base_dir = base_dir.into_owned();
         match answer {
             Ok(None) => Ok(root),
             Ok(Some(repository)) => Err(ScratchError::InRepository {
-                base_dir,
+                base_dir: folder,
                 repository,
             }),
-            Err(cause) => Err(ScratchError::Unchecked { base_dir, cause }),
+            Err(cause) => Err(ScratchError::Unchecked {
+                base_dir: folder,
+                cause,
+            }),
         }
     }
 
@@ -208,7 +218,7 @@ impl Projects {
 
     /// The live project whose folder is `root`. When `root` is a link, the project may be at the
     /// link or at what it names.
-    fn project_in(&self, root: &Path) -> Result<Option<String>, Failure> {
+    pub(crate) fn project_in(&self, root: &Path) -> Result<Option<String>, Failure> {
         let real = tern_server_files::canonicalize(root).unwrap_or_else(|_| root.to_owned());
         self.db
             .read(|transaction| {
@@ -258,7 +268,7 @@ mod tests {
     #[tokio::test]
     async fn the_no_project_is_made_once_with_its_folder() {
         let (dir, projects) = projects();
-        let scratch = dir.path().join("scratch");
+        let scratch = dir.path().join(".tern").join("scratch");
         assert!(!scratch.exists());
         let id = projects.ensure_scratch().await.unwrap();
         assert!(scratch.is_dir());
@@ -344,8 +354,8 @@ mod tests {
     #[tokio::test]
     async fn a_project_already_in_the_scratch_folder_is_the_no_project() {
         let (dir, projects) = projects();
-        let scratch = dir.path().join("scratch");
-        std::fs::create_dir(&scratch).unwrap();
+        let scratch = dir.path().join(".tern").join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
         create(&projects, "mine", &scratch).await;
         assert_eq!(projects.ensure_scratch().await.unwrap(), "mine");
         assert_eq!(live(&projects).len(), 1);
@@ -357,7 +367,9 @@ mod tests {
         let elsewhere = dir.path().join("elsewhere");
         std::fs::create_dir(&elsewhere).unwrap();
         let elsewhere = tern_server_files::canonicalize(&elsewhere).unwrap();
-        tern_server_paths::testing::link(&elsewhere, &dir.path().join("scratch")).unwrap();
+        std::fs::create_dir_all(dir.path().join(".tern")).unwrap();
+        tern_server_paths::testing::link(&elsewhere, &dir.path().join(".tern").join("scratch"))
+            .unwrap();
         create(&projects, "mine", &elsewhere).await;
         assert_eq!(projects.ensure_scratch().await.unwrap(), "mine");
         assert_eq!(live(&projects).len(), 1);
@@ -377,18 +389,20 @@ mod tests {
         );
         assert_eq!(error.to_json()["_tag"], "OrchestrationDispatchCommandError");
         assert!(live(&projects).is_empty());
-        assert!(!dir.path().join("scratch").exists());
+        let scratch = dir.path().join(".tern").join("scratch");
+        assert!(!scratch.exists());
         assert_eq!(projects.offered_scratch_root().await, None);
         std::fs::remove_dir_all(dir.path().join(".git")).unwrap();
         let offered = projects.offered_scratch_root().await;
-        assert_eq!(offered, Some(dir.path().join("scratch")));
+        assert_eq!(offered, Some(scratch));
         projects.ensure_scratch().await.unwrap();
     }
 
     #[tokio::test]
     async fn a_folder_that_cannot_be_made_says_which() {
         let (dir, projects) = projects();
-        let scratch = dir.path().join("scratch");
+        std::fs::create_dir_all(dir.path().join(".tern")).unwrap();
+        let scratch = dir.path().join(".tern").join("scratch");
         std::fs::write(&scratch, "a file").unwrap();
         let error = projects.ensure_scratch().await.unwrap_err();
         assert!(matches!(error, ScratchError::Folder { .. }), "{error:?}");

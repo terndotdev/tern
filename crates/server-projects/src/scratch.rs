@@ -1,17 +1,20 @@
-//! A database copied from another base dir keeps that base's No project: a project whose
-//! folder is the other base's `scratch`, with its threads' folders directly in it. Upstream
-//! knows the No project only as the project whose folder is its own base's `scratch`
-//! (`ManagedProjectFolders.isScratchProject`), so such a copy would leave the threads working in
-//! the other base's folders.
+//! The No project's folder on startup (`repair_scratch`) and on demand (`ensure`).
 //!
-//! When own mode opens, `repair_scratch` moves it into this base dir's `scratch`: the folders
-//! directly in the old scratch that a live thread works in, or that a project made from a
-//! No project thread (`ScratchThreadPromotion`) owns, are copied to the same names in this
-//! base's `scratch` and the thread or project points at the copy; then the No project's own
-//! folder does. Nothing under the other base is moved, deleted or written: its files are only
-//! read. A deleted thread is left as it is, since nothing runs in it again.
+//! New No project threads keep their folders in `~/.tern/scratch` (or `<base dir>/scratch`
+//! without a home). An existing No project from before `~/.tern/scratch` kept `<base dir>/scratch`
+//! as its folder; when own mode opens, `repair_scratch` points that project at `~/.tern/scratch`
+//! without moving or copying its earlier threads' folders, so their agent sessions keep working
+//! in place.
 //!
-//! `ensure` makes this base's own No project when a client or an agent first asks for one.
+//! A database copied from another base dir keeps that base's No project: a project whose folder
+//! is neither this server's `scratch` nor its own earlier `<base dir>/scratch`. When own mode
+//! opens, `repair_scratch` copies the folders directly in the old scratch that a live thread
+//! works in, or that a project made from a No project thread (`ScratchThreadPromotion`) owns, to
+//! the same names in this server's `scratch` and points the thread or project at the copy; then
+//! the No project's own folder does. Nothing under the other base is moved, deleted or written:
+//! its files are only read. A deleted thread is left as it is, since nothing runs in it again.
+//!
+//! `ensure` makes this server's own No project when a client or an agent first asks for one.
 
 pub mod ensure;
 
@@ -22,7 +25,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::Transaction;
 use serde_json::Value;
 
-use super::{Command, Failure, Projects, Row, active_owner, live_projects, same_folder};
+use super::{Command, Failure, Projects, Row, live_projects, same_folder};
 
 /// The title and icon upstream gives the No project when it makes it (`ensureScratchProject`).
 const SCRATCH_TITLE: &str = "No project";
@@ -116,28 +119,75 @@ fn bring(from: &Path, to: &Path) -> io::Result<Files> {
 }
 
 impl Projects {
-    /// Moves a No project copied from another base dir into `base_dir`'s `scratch`, with the
-    /// folders of its threads and of the projects made from them (the module's docs). Run once
-    /// as own mode opens; a repair a crash cut short goes on at the next start, since the No
-    /// project moves last.
+    /// Points an earlier No project of this base dir (`<base dir>/scratch`) at this server's
+    /// scratch folder (`~/.tern/scratch`) without moving its threads' folders, and moves a No
+    /// project copied from another base dir into this server's scratch, with the folders of its
+    /// threads and of the projects made from them (the module's docs). Run once as own mode opens;
+    /// a repair a crash cut short goes on at the next start, since the No project moves last.
     pub fn repair_scratch(&self, base_dir: &Path) -> Vec<Moved> {
         let mut moved = Vec::new();
         if let Err(failure) = self.repair_scratch_into(base_dir, &mut moved) {
             tracing::warn!(
                 ?failure,
-                "the No project was not moved to this base's scratch"
+                "the No project was not moved to this server's scratch"
             );
         }
         moved
     }
 
     fn repair_scratch_into(&self, base_dir: &Path, moved: &mut Vec<Moved>) -> Result<(), Failure> {
-        let scratch = std::path::absolute(base_dir.join("scratch"))
+        let scratch = self
+            .threads
+            .scratch_root()
             .map_err(|error| Failure::operation("resolve-scratch", error))?;
+        let former = std::path::absolute(base_dir.join("scratch"))
+            .map_err(|error| Failure::operation("resolve-former-scratch", error))?;
         let scratch_text = scratch.to_string_lossy().into_owned();
         let projects = self.db.read(live_projects)?;
+
+        // This server's own earlier No project stays the same project (keeping its id, threads,
+        // and any title or icon the user gave it) and only points at the new scratch folder.
+        // Earlier threads keep working in `<base dir>/scratch/...` in place; nothing is copied.
+        if !same_folder(&former, &scratch)
+            && let Some(earlier) = projects
+                .iter()
+                .find(|row| same_folder(Path::new(&row.workspace_root), &former))
+        {
+            if let Some(owner) = self.project_in(&scratch)? {
+                tracing::warn!(
+                    project = earlier.project_id,
+                    owner,
+                    "the earlier No project stays at its former folder, since the new scratch already has one"
+                );
+                return Ok(());
+            }
+            // The next thread makes the folder as well, so the project moves even without it.
+            if let Err(error) = std::fs::create_dir_all(&scratch) {
+                tracing::warn!(%error, folder = scratch_text, "could not make the scratch folder");
+            }
+            self.move_project(&earlier.project_id, &earlier.workspace_root, &scratch_text)?;
+            let entry = Moved {
+                kind: "project",
+                id: earlier.project_id.clone(),
+                from: earlier.workspace_root.clone(),
+                to: scratch_text,
+                files: None,
+            };
+            tracing::info!(
+                kind = entry.kind,
+                id = entry.id,
+                from = entry.from,
+                to = entry.to,
+                "pointed the No project at this server's scratch"
+            );
+            moved.push(entry);
+            return Ok(());
+        }
+
         let Some(no_project) = projects.iter().find(|row| {
-            is_no_project(row) && !same_folder(Path::new(&row.workspace_root), &scratch)
+            is_no_project(row)
+                && !same_folder(Path::new(&row.workspace_root), &scratch)
+                && !same_folder(Path::new(&row.workspace_root), &former)
         }) else {
             return Ok(());
         };
@@ -146,10 +196,10 @@ impl Projects {
         if scratch.starts_with(&old_root) {
             return Ok(());
         }
-        if let Some(owner) = self.db.read(|tx| active_owner(tx, &scratch_text))? {
+        if let Some(owner) = self.project_in(&scratch)? {
             tracing::warn!(
                 project = no_project.project_id,
-                owner = owner.project_id,
+                owner,
                 "a No project from another base dir stays, since this base's scratch has one"
             );
             return Ok(());
@@ -336,7 +386,7 @@ mod tests {
     #[tokio::test]
     async fn a_copied_no_project_moves_into_this_base_and_leaves_the_other_untouched() {
         let (dir, projects) = crate::tests::projects();
-        let base = tern_server_files::canonicalize(dir.path()).unwrap();
+        let base = dir.path().to_path_buf();
         let other_dir = tempfile::tempdir().unwrap();
         let other = tern_server_files::canonicalize(other_dir.path()).unwrap();
         let old = other.join("scratch");
@@ -379,7 +429,7 @@ mod tests {
             before,
             "the other base's files are only read"
         );
-        let scratch = base.join("scratch");
+        let scratch = base.join(".tern").join("scratch");
         let new = |name: &str| scratch.join(name).to_string_lossy().into_owned();
         assert_eq!(root_of(&projects, "np"), scratch.to_string_lossy());
         assert_eq!(root_of(&projects, "app"), new("2026-11-29-app-ef567890"));
@@ -452,10 +502,79 @@ mod tests {
         let other_dir = tempfile::tempdir().unwrap();
         let old = other_dir.path().join("scratch");
         std::fs::create_dir_all(&old).unwrap();
-        std::fs::create_dir_all(base.join("scratch")).unwrap();
-        create(&projects, "mine", "No project", &base.join("scratch")).await;
+        std::fs::create_dir_all(base.join(".tern").join("scratch")).unwrap();
+        create(
+            &projects,
+            "mine",
+            "No project",
+            &base.join(".tern").join("scratch"),
+        )
+        .await;
         create(&projects, "copied", "No project", &old).await;
         assert_eq!(projects.repair_scratch(&base), []);
         assert_eq!(root_of(&projects, "copied"), old.to_string_lossy());
+    }
+
+    // A home behind a link, or under a short name of Windows, spells the same folder two ways.
+    #[tokio::test]
+    async fn its_own_no_project_is_known_by_the_folder_behind_a_link() {
+        let (dir, projects) = crate::tests::projects();
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let elsewhere = tern_server_files::canonicalize(&elsewhere).unwrap();
+        std::fs::create_dir(dir.path().join(".tern")).unwrap();
+        let linked = dir.path().join(".tern").join("scratch");
+        tern_server_paths::testing::link(&elsewhere, &linked).unwrap();
+        create(&projects, "mine", "No project", &elsewhere).await;
+        let other_dir = tempfile::tempdir().unwrap();
+        let old = other_dir.path().join("scratch");
+        std::fs::create_dir(&old).unwrap();
+        create(&projects, "copied", "No project", &old).await;
+        assert_eq!(projects.repair_scratch(dir.path()), []);
+        assert_eq!(root_of(&projects, "copied"), old.to_string_lossy());
+    }
+
+    #[tokio::test]
+    async fn an_earlier_no_project_points_at_home_scratch_without_moving_its_threads() {
+        let (dir, projects) = crate::tests::projects();
+        let base = dir.path().to_path_buf();
+        let former = base.join("scratch");
+        let existing_thread = former.join("2026-11-29-notes-abcd1234");
+        let promoted = former.join("2026-11-29-app-ef567890");
+        std::fs::create_dir_all(&existing_thread).unwrap();
+        std::fs::write(existing_thread.join("notes.md"), "keep me here\n").unwrap();
+        std::fs::create_dir_all(&promoted).unwrap();
+        std::fs::write(promoted.join("README.md"), "# App\n").unwrap();
+
+        // Even a No project the user renamed keeps its id and title when pointed at the new root.
+        create(&projects, "np", "Quick questions", &former).await;
+        create(&projects, "app", "App", &promoted).await;
+        insert_thread(&projects, "t-old", "np", &existing_thread, false);
+        let before = snapshot(&former).unwrap();
+
+        let moved = projects.repair_scratch(&base);
+
+        let home_scratch = base.join(".tern").join("scratch");
+        assert_eq!(root_of(&projects, "np"), home_scratch.to_string_lossy());
+        assert_eq!(root_of(&projects, "app"), promoted.to_string_lossy());
+        assert_eq!(
+            thread(&projects, "t-old")["worktreePath"],
+            json!(existing_thread)
+        );
+        assert_eq!(snapshot(&former).unwrap(), before);
+        assert!(!home_scratch.join("2026-11-29-notes-abcd1234").exists());
+        assert_eq!(
+            moved,
+            [Moved {
+                kind: "project",
+                id: "np".into(),
+                from: former.to_string_lossy().into_owned(),
+                to: home_scratch.to_string_lossy().into_owned(),
+                files: None,
+            }]
+        );
+        // A second start is a no-op and makes no second No project.
+        assert_eq!(projects.repair_scratch(&base), []);
+        assert_eq!(projects.ensure_scratch().await.unwrap(), "np");
     }
 }
