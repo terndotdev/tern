@@ -90,6 +90,7 @@ pub fn install_providers(cx: &mut App) {
         install_claude_code: super::claude_install::install_claude_code,
         check_claude_install: super::claude_install::check_claude_install,
         cancel_claude_install: super::claude_install::cancel_claude_install,
+        agent_minutes: crate::settings_page::agent_minutes,
     });
 }
 

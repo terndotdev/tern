@@ -177,6 +177,10 @@ pub struct Text {
     /// The label of whether the server fetches, what it does, and words it is
     /// also found by.
     pub setting_fetch: [&'static str; 3],
+    /// The same of how many wakes by comments alone end a pull request's watch.
+    pub setting_watch_comments: [&'static str; 3],
+    /// What they count, for one and for more.
+    pub times: [&'static str; 2],
     pub setting_git_cli: &'static str,
     pub setting_git_cli_help: &'static str,
     pub setting_git_cli_keywords: &'static str,
@@ -435,6 +439,12 @@ static EN: Text = Text {
         "Checks the remote whenever tern shows a branch's Git status. Turned off, it saves network traffic, but the number of commits you are behind can be out of date.",
         "git fetch pull remote behind ahead automatic network battery",
     ],
+    setting_watch_comments: [
+        "Pull request comment checks",
+        "Ends a watch after this many checks of comments alone in a row. A higher number uses more of your limits. 10 by default, up to 100.",
+        "pr stop watching watch review bot limit wake loop",
+    ],
+    times: ["time", "times"],
     setting_git_cli: "Git CLI path",
     setting_git_cli_help: by_platform(
         "The git command the Source Control tab runs for stashes. Leave it empty to look on PATH, in Homebrew and in /usr/bin.",
@@ -710,6 +720,12 @@ static KO: Text = Text {
         "브랜치의 Git 상태를 볼 때마다 원격 저장소도 확인해요. 끄면 네트워크를 덜 쓰지만 받을 커밋 수가 틀릴 수 있어요.",
         "git fetch 페치 가져오기 원격 커밋 풀 자동 네트워크 배터리 remote",
     ],
+    setting_watch_comments: [
+        "풀 리퀘스트 댓글 확인 횟수",
+        "댓글만 이만큼 연달아 확인하면 지켜보기를 끝내요. 늘리면 사용량을 더 써요. 기본 10번, 최대 100번이에요.",
+        "pr 감시 그만 리뷰 봇 한도 watch comment",
+    ],
+    times: ["번", "번"],
     setting_git_cli: "Git CLI 경로",
     setting_git_cli_help: by_platform(
         "소스 제어 탭이 스태시를 다룰 때 쓰는 git 명령의 위치예요. 비워 두면 PATH와 Homebrew, /usr/bin에서 찾아요.",

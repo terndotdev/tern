@@ -2,7 +2,7 @@ use super::{AccountServer, ProvidersShown, ProvidersState, ProvidersView, Servic
 use crate::host::Host;
 use gpui_kit::component::{Root, WindowExt as _};
 use gpui_kit::{App, AppContext as _, Empty, Global, TestAppContext, px, size};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 #[derive(Default)]
 struct Writes(RefCell<Vec<String>>);
@@ -36,6 +36,11 @@ enum Action {
     Remove,
 }
 
+thread_local! {
+    /// How many rows asked for one of the agents' times.
+    static ASKED: Cell<usize> = const { Cell::new(0) };
+}
+
 fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui_kit::init(cx);
@@ -62,6 +67,10 @@ fn init(cx: &mut TestAppContext) {
             install_claude_code: |_| {},
             check_claude_install: |_| {},
             cancel_claude_install: |_| {},
+            agent_minutes: |item, cx| {
+                ASKED.set(ASKED.get() + 1);
+                crate::minutes_setting::example(item, cx)
+            },
         });
     });
 }
@@ -742,6 +751,69 @@ fn managing_a_saved_accounts_usage_opens_only_the_official_url(cx: &mut TestAppC
     visual.run_until_parked();
     assert_eq!(cx.opened_url().as_deref(), Some(CHATGPT_USAGE_URL));
     cx.update(|cx| assert!(cx.global::<Writes>().0.borrow().is_empty()));
+}
+
+/// The server has one time for all accounts of an agent, so one card alone asks for it.
+#[gpui_kit::test]
+fn an_agents_page_has_the_time_its_turns_are_stopped_after_once(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        cx.set_global(crate::prefs::Prefs {
+            auto_switch_claude: false,
+            claude_return_to_higher: false,
+            save_auto_switch_claude: |_, _| {},
+            save_claude_return_to_higher: |_, _| {},
+        })
+    });
+    let (root, cx) = cx.add_window_view(|window, cx| {
+        let view = cx.new(|cx| ProvidersView::new(window, cx));
+        Root::new(view, window, cx)
+    });
+    let view = root.read_with(cx, |root, _| root.view().clone());
+    let view = view.downcast::<ProvidersView>().unwrap();
+    cx.simulate_resize(size(px(960.), px(3000.)));
+    let agy = serde_json::json!({ "driver": "antigravity", "config": { "setupMode": "managed" } });
+    let registry = serde_json::json!({
+        "driver": "acpRegistry", "config": { "agentId": "antigravity-acp" },
+    });
+    let none = || Vec::new();
+    for (service, saved, asked) in [
+        (Service::Codex, none(), 0),
+        (Service::Claude, none(), 1),
+        // Not added yet.
+        (Service::Google, none(), 0),
+        (Service::Google, vec![("antigravity", agy.clone())], 1),
+        (
+            Service::Google,
+            vec![("antigravity", agy.clone()), ("work", agy)],
+            1,
+        ),
+        // Its agent from the registry has no such limit.
+        (Service::Google, vec![("registry", registry)], 0),
+    ] {
+        let saved: serde_json::Map<_, _> = saved
+            .into_iter()
+            .map(|(id, entry)| (id.to_owned(), entry))
+            .collect();
+        cx.update(|window, cx| {
+            let state = ProvidersState {
+                origin: "one".into(),
+                connected: true,
+                providers: Some(Vec::new()),
+                saved: saved.clone(),
+                ..Default::default()
+            };
+            ProvidersShown::publish(state, cx);
+            view.update(cx, |view, cx| view.show_account_page(service, window, cx));
+            window.refresh();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            ASKED.set(0);
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(ASKED.get(), asked, "{service:?} with {:?}", saved.keys());
+    }
 }
 
 #[gpui_kit::test]

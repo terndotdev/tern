@@ -19,6 +19,8 @@ pub use tern_providers::setup::SetupState;
 use tern_providers::shell::Shell;
 use tokio::sync::oneshot;
 
+use crate::minutes_setting;
+
 /// The active server's providers, as the AI services settings show them.
 #[derive(Debug, Clone, Default)]
 pub struct ProvidersState {
@@ -329,12 +331,19 @@ pub struct Host {
     pub check_claude_install: fn(&mut App),
     /// Stops installing Claude Code and closes its terminal.
     pub cancel_claude_install: fn(&mut App),
+    /// What the active server says of one of its agents' times.
+    pub agent_minutes: fn(minutes_setting::Item, &App) -> minutes_setting::Shown,
 }
 
 impl Global for Host {}
 
 fn host(cx: &App) -> Option<Host> {
     cx.try_global::<Host>().copied()
+}
+
+/// What the active server says of `item`.
+pub fn agent_minutes(item: minutes_setting::Item, cx: &App) -> Option<minutes_setting::Shown> {
+    Some((host(cx)?.agent_minutes)(item, cx))
 }
 
 /// Saves one provider instance's settings, whole, on the active server.

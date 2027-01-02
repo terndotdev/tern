@@ -8,7 +8,6 @@
 
 pub mod account_switch;
 mod agent_row;
-pub mod check_setting;
 pub mod custom_hooks;
 pub mod custom_skills;
 pub mod effort;
@@ -16,6 +15,7 @@ pub mod email;
 pub mod host;
 pub mod limit_settings;
 pub mod limits;
+pub mod minutes_setting;
 pub mod model_picker;
 pub mod modes;
 pub mod new_thread_defaults;

@@ -47,6 +47,7 @@ use tern_providers::provider_settings::{
 use crate::host::{
     self, AccountRequest, AccountServer, ProvidersShown, ProvidersState, SetupState,
 };
+use crate::minutes_setting::Item as Minutes;
 use crate::prefs::Prefs;
 use crate::text::{ProviderStrings, t};
 use crate::usage::{codex_icon, provider_icon};
@@ -1055,6 +1056,7 @@ impl ProvidersView {
         }
         rows.extend(accounts);
         if primary {
+            rows.extend(stop_row(service, &instance, state, cx));
             rows.push(self.path_row(service, provider, google_mode, enabled, state.local, cx));
         }
 
@@ -2362,8 +2364,47 @@ fn row(
     settings_row(label, Some(help), Some(controls), under, cx)
 }
 
+/// When the server stops a turn of `service` that gets nowhere, if it has such a limit for it. It is
+/// one for all of its instances, so it stands on the card that has what they share.
+fn stop_row(
+    service: Service,
+    instance: &settings::Instance,
+    state: &ProvidersState,
+    cx: &App,
+) -> Option<AnyElement> {
+    let item = match service {
+        Service::Codex => return None,
+        Service::Claude => Minutes::StopFailingClaude,
+        // Its agent from the registry is as any other there.
+        Service::Google if instance.via == Some(GoogleVia::AcpRegistry) => return None,
+        Service::Google => Minutes::StopSilentAntigravity,
+    };
+    let providers = state.providers.as_deref().unwrap_or_default();
+    let instances = provider_accounts::instances(service, providers, &state.saved);
+    let shared = (instances.len() > 1).then(|| help_text(t(cx).holds_for_every_account, cx));
+    let shown = host::agent_minutes(item, cx)?;
+    Some(match shown.minutes {
+        Ok(minutes) => item
+            .setting(shown, minutes, cx)
+            .laid_out(move |parts, cx| {
+                let help = div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(parts.help)
+                    .children(shared);
+                let (help, control) = (help.into_any_element(), Some(parts.control));
+                settings_row(parts.title, Some(help), control, None, cx)
+            })
+            .into_any_element(),
+        Err(why) => {
+            let [label, ..] = item.texts(cx);
+            settings_row(label, Some(help_text(why, cx)), None, None, cx)
+        }
+    })
+}
+
 fn settings_row(
-    label: &'static str,
+    label: impl IntoElement,
     help: Option<AnyElement>,
     controls: Option<AnyElement>,
     under: Option<AnyElement>,

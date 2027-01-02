@@ -29,6 +29,7 @@ use crate::l10n::{Strings, t};
 use crate::prefs::{self, Appearance, Language, Prefs, TextSize};
 use crate::workspace::{self, ServerSettingsShown};
 use limits::ServerItem;
+pub(crate) use limits::agent_minutes;
 use search::Searchable;
 use tern_backup_view::t as backup_text;
 use tern_composer_view::settings::{self as composer_settings, Item as ComposerItem};
@@ -47,6 +48,7 @@ use tern_notifications_view::settings::Item as NotificationsItem;
 use tern_notifications_view::text::t as notifications_text;
 use tern_providers_view::host::{AccountsShown, ProvidersShown};
 use tern_providers_view::limit_settings::{self, Item as LimitItem};
+use tern_providers_view::minutes_setting::Item as Minutes;
 use tern_providers_view::provider_settings::{AccountPageChanged, ProvidersView};
 use tern_providers_view::text::t as providers_text;
 use tern_scheduled_view::scheduled_tasks::ScheduledTasksView;
@@ -370,11 +372,12 @@ impl Section {
             Section::SourceControl => vec![
                 Item::ListingsOpenOn,
                 Item::Server(ServerItem::FetchRemotes),
+                Item::Server(ServerItem::WatchComments),
                 Item::SourceControl,
             ],
             Section::NewThreads => vec![Item::NewThreads],
             Section::LocalServer => vec![Item::NodePath],
-            Section::Performance => Vec::new(),
+            Section::Performance => vec![Item::Server(ServerItem::Agents(Minutes::StopIdle))],
             Section::ScheduledTasks => vec![Item::ScheduledTasks],
             Section::Workflows => WorkflowItem::SECTION.map(Item::Workflows).to_vec(),
             Section::Providers => vec![
@@ -382,7 +385,10 @@ impl Section {
                 Item::ClaudeAccounts,
                 Item::AutoSwitchClaude,
                 Item::ClaudeReturnToHigher,
-                Item::Server(ServerItem::CheckAgents),
+                // The pages of Claude Code and of Antigravity draw theirs.
+                Item::Server(ServerItem::Agents(Minutes::StopFailingClaude)),
+                Item::Server(ServerItem::Agents(Minutes::StopSilentAntigravity)),
+                Item::Server(ServerItem::Agents(Minutes::CheckAgents)),
             ],
             Section::Skills => vec![Item::Skills],
             Section::McpServers => vec![Item::McpServers],
@@ -392,6 +398,7 @@ impl Section {
                     Item::Composer(ComposerItem::Suggestions),
                     Item::Composer(ComposerItem::SkillsInSlashMenu),
                     Item::Composer(ComposerItem::FollowUp),
+                    Item::Server(ServerItem::Agents(Minutes::SayNoResponse)),
                 ];
                 if cfg!(target_os = "macos") {
                     items.push(Item::Devices(DeviceItem::MacAppAgents));
@@ -1373,7 +1380,10 @@ impl Render for SettingsPage {
                 let body: Vec<AnyElement> = if section == Section::ScheduledTasks {
                     vec![self.scheduled.clone().into_any_element()]
                 } else if section == Section::Performance {
-                    vec![self.performance.clone().into_any_element()]
+                    // Above what changes its height every two seconds.
+                    let rows = items.into_iter().map(|item| self.render_item(item, cx));
+                    let live = div().pt_4().child(self.performance.clone());
+                    rows.chain([live.into_any_element()]).collect()
                 } else if section == Section::SourceControl {
                     // The rows the search finds, then the rest of the
                     // server's settings, which draw their own.
@@ -1389,7 +1399,7 @@ impl Render for SettingsPage {
                 } else if section == Section::NewThreads {
                     vec![self.new_threads.clone().into_any_element()]
                 } else if section == Section::Providers {
-                    let check = Item::Server(ServerItem::CheckAgents);
+                    let check = Item::Server(ServerItem::Agents(Minutes::CheckAgents));
                     let check = (items.contains(&check) && !provider_detail)
                         .then(|| self.render_item(check, cx));
                     let cards = self.providers.clone().into_any_element();
@@ -1558,9 +1568,9 @@ fn is_search_slash(event: &KeyDownEvent) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        ComposerItem, ConversationItem, DeviceItem, Item, KeyDownEvent, Keystroke, Modifiers,
-        Section, ServerItem, ServerSettings, ServerSettingsShown, WorkflowItem, composer_settings,
-        groups, is_search_slash, search, searchable, themes, workspace,
+        ComposerItem, ConversationItem, DeviceItem, Item, KeyDownEvent, Keystroke, Minutes,
+        Modifiers, Section, ServerItem, ServerSettings, ServerSettingsShown, WorkflowItem,
+        composer_settings, groups, is_search_slash, search, searchable, themes, workspace,
     };
     use crate::l10n;
     use gpui_kit::TestAppContext;
@@ -1691,16 +1701,51 @@ mod tests {
         let (sidebar, git, agents) = (
             (Section::Sidebar, ServerItem::SettleAfter),
             (Section::SourceControl, ServerItem::FetchRemotes),
-            (Section::Providers, ServerItem::CheckAgents),
+            (Section::Providers, ServerItem::Agents(Minutes::CheckAgents)),
         );
+        let idle = (Section::Performance, ServerItem::Agents(Minutes::StopIdle));
+        let claude = (
+            Section::Providers,
+            ServerItem::Agents(Minutes::StopFailingClaude),
+        );
+        let antigravity = (
+            Section::Providers,
+            ServerItem::Agents(Minutes::StopSilentAntigravity),
+        );
+        let notice = (Section::Ai, ServerItem::Agents(Minutes::SayNoResponse));
+        let watch = (Section::SourceControl, ServerItem::WatchComments);
         for (locale, queries) in [
             (
                 tern_l10n::Locale::English,
-                [("inactive", sidebar), ("fetch", git), ("interval", agents)],
+                vec![
+                    ("inactive", sidebar),
+                    ("fetch", git),
+                    ("interval", agents),
+                    ("idle", idle),
+                    ("outage", claude),
+                    ("hang", antigravity),
+                    ("claude retry", claude),
+                    ("antigravity agy", antigravity),
+                    ("responding", notice),
+                    ("bot", watch),
+                ],
             ),
             (
                 tern_l10n::Locale::Korean,
-                [("완료됨", sidebar), ("페치", git), ("간격", agents)],
+                vec![
+                    ("완료됨", sidebar),
+                    ("페치", git),
+                    ("간격", agents),
+                    ("쉬는", idle),
+                    ("유휴", idle),
+                    ("장애", claude),
+                    ("먹통", antigravity),
+                    ("클로드", claude),
+                    ("안티그래비티", antigravity),
+                    ("응답 없음", notice),
+                    ("지켜보기", watch),
+                    ("감시", watch),
+                ],
             ),
         ] {
             cx.update(|cx| {

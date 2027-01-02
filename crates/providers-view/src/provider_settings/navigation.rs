@@ -202,6 +202,16 @@ impl ProvidersView {
         self.open_account_page(Page::BuiltIn(Service::Claude), window, cx);
     }
 
+    #[cfg(test)]
+    pub(super) fn show_account_page(
+        &mut self,
+        service: Service,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_account_page(Page::BuiltIn(service), window, cx);
+    }
+
     pub fn reset_account_page(&mut self, cx: &mut Context<Self>) {
         if self.navigation.page.take().is_some() {
             cx.emit(AccountPageChanged);

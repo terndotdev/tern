@@ -132,6 +132,7 @@ fn main() {
                 install_claude_code: |_| {},
                 check_claude_install: |_| {},
                 cancel_claude_install: |_| {},
+                agent_minutes: tern_providers_view::minutes_setting::example,
             });
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
