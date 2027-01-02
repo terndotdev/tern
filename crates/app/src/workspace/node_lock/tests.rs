@@ -21,12 +21,11 @@ use tern_protocol::project::ReadFileResult;
 use tern_search_view::{ToggleCommandPalette, ToggleFilePicker};
 use tern_updater_view::updater::testing::{found, tried_to_download};
 
-use super::is_locked;
 use crate::prefs::{self, Appearance, Language};
 use crate::state::{DevicesChange, Input, Layer};
+use crate::workspace::Workspace;
 use crate::workspace::events::Incoming;
 use crate::workspace::test_support::{self, FOLDER, SERVER, cards, device, devices};
-use crate::workspace::{Links, Workspace};
 
 fn run(test: &str) {
     test_support::run_in_scratch(&format!("{}::{test}", module_path!()));
@@ -42,7 +41,6 @@ fn open_window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCo
     let (workspace, cx) = test_support::open_window(cx);
     cx.simulate_resize(size(px(1400.), px(800.)));
     cx.update(|window, cx| {
-        cx.set_global(Links(workspace.downgrade()));
         crate::keymap::apply(cx);
         prefs::set_language(Language::English, cx);
         prefs::set_auto_save(false, cx);
@@ -108,7 +106,7 @@ fn locked(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
     let shown = cx.debug_bounds("node-lock").is_some();
     workspace.read_with(cx, |this, cx| {
         let locked = this.state.lock_reason().is_some();
-        assert_eq!(locked, is_locked(cx));
+        assert_eq!(locked, crate::is_locked(cx));
         assert_eq!(locked && !this.state.is_open(Layer::Settings), shown);
         locked
     })

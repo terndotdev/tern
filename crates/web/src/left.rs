@@ -60,6 +60,7 @@ pub fn effect(effect: &Effect) -> Option<&'static str> {
         Effect::Refocus(..) => "refocus",
         Effect::Git(..) => "git",
         Effect::Save(..) => "save",
+        Effect::Leave(..) => "leave",
         Effect::Compose(..) => "compose",
         Effect::DraftBack(..) => "draftBack",
         Effect::EditOvertaken(..) => "editOvertaken",

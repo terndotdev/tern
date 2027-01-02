@@ -1,9 +1,13 @@
 //! What the window's top bar shows of the workspace, which
 //! [`tern_panel_view::top_bar`] draws, and what its buttons do.
 
+use std::rc::Rc;
+
 use tern_core::panel::{PanelTab, ToolTab};
 use tern_panel_view::placement::{Dock, Surface};
-use tern_panel_view::top_bar::{self, Panel, PanelTabs, Place, Project, Tool, Tools, TopBar};
+use tern_panel_view::top_bar::{
+    self, MayClose, Panel, PanelTabs, Place, Project, Tool, Tools, TopBar,
+};
 use tern_sidebar::badge::Badge;
 use tern_sidebar_view::card::project_badge;
 
@@ -25,7 +29,7 @@ impl Workspace {
         let menu =
             cfg!(any(target_os = "linux", windows)).then(|| self.render_app_menu(window, cx));
         if self.state.is_open(Layer::Settings) {
-            return top_bar::over_page(px(SETTINGS_COLUMN), menu, close_when_saved, cx);
+            return top_bar::over_page(px(SETTINGS_COLUMN), menu, Self::closes(cx), cx);
         }
         let page_shows = self.page_shows() && self.state.lock_reason().is_none();
         let shown = TopBar {
@@ -67,10 +71,23 @@ impl Workspace {
                     disabled: false,
                 },
             }),
-            may_close: close_when_saved,
+            may_close: Self::closes(cx),
             asks: self.top_bar_asks(cx),
         };
         top_bar::top_bar(shown, window, cx)
+    }
+
+    /// What the button that closes the window asks first.
+    fn closes(cx: &Context<Self>) -> MayClose {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the button is pressed outside the update of the window"
+        )]
+        let this = cx.weak_entity();
+        Rc::new(move |cx| {
+            let closes = this.update(cx, |this, cx| this.may_close(cx));
+            closes.unwrap_or(true)
+        })
     }
 
     /// The new thread or thread on screen, or the subagent opened without its

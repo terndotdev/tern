@@ -8,6 +8,8 @@ use super::super::super::file_saves::FINISH_WAIT;
 use super::super::super::{LeftUnsavedChange, SaveChange, SaveEffect, WriteRequest, Wrote};
 use super::*;
 
+mod leaving;
+
 fn file(origin: &str, path: &str) -> SaveTarget {
     SaveTarget {
         server: origin.into(),
@@ -204,11 +206,7 @@ fn with_auto_save_off_only_the_user_writes_an_edit() {
     window.edit(&one, "a");
     window.save(SaveChange::AutoSave(false));
     assert!(writes(window.wake_after(DEBOUNCE)).is_empty());
-    let leaves = [
-        Input::Select(Some(ThreadId("a".into()))),
-        Input::Saves(SaveChange::Ending),
-        Input::ServerLeft,
-    ];
+    let leaves = [Input::Select(Some(ThreadId("a".into()))), Input::ServerLeft];
     for leave in leaves {
         assert!(writes(window.take(leave)).is_empty());
         assert_eq!(window.waiting(&one), Some("a"));

@@ -23,6 +23,7 @@ use tern_conversation::mcp::MutedNotices;
 use tern_conversation_view::conversation::{Ask, Conversation, Parts, Setup};
 use tern_conversation_view::rows::Changes;
 use tern_conversation_view::{Uses, testing};
+use tern_core::Unique;
 use tern_protocol::ids::{ThreadId, TurnItemId};
 use tern_protocol::thread::{ThreadProjection, ThreadStreamItem};
 use tern_ui::scroller::ScrollerState;
@@ -218,6 +219,10 @@ impl Example {
             conversation.ask_by(asks);
             conversation.go(Some(ThreadId("thread".into())), cx);
             conversation.apply(snapshot, cx);
+            let (rows, titles) = (Unique::fresh(), testing::titles());
+            let named = conversation.named_threads(rows);
+            let named = named.map(|thread| titles.get(thread).cloned()).collect();
+            conversation.titles_are(named, rows, cx);
         });
         let example = Self { conversation };
         example.open_find(window, cx);

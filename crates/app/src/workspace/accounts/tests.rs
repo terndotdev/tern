@@ -25,7 +25,7 @@ use tern_providers::claude_add::{self as add, Choice, Phase};
 use super::{AccountAsk, AccountChange, AccountError, input, profiles, store};
 use crate::prefs;
 use crate::state::Looked;
-use crate::workspace::{Links, Workspace};
+use crate::workspace::Workspace;
 
 mod window;
 
@@ -250,7 +250,6 @@ fn switch_in_scratch(cx: &mut TestAppContext) {
     let mut workspace = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let view = cx.new(|cx| Workspace::new(saved::Saved::default(), window, cx));
-        cx.set_global(Links(view.downgrade()));
         workspace = Some(view.clone());
         Root::new(view, window, cx)
     });
@@ -536,7 +535,6 @@ fn refresh_in_scratch(cx: &mut TestAppContext) {
     let mut workspace = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let view = cx.new(|cx| Workspace::new(saved::Saved::default(), window, cx));
-        cx.set_global(Links(view.downgrade()));
         workspace = Some(view.clone());
         Root::new(view, window, cx)
     });
@@ -685,7 +683,6 @@ fn first_sign_in_in_scratch(cx: &mut TestAppContext) {
     let mut workspace = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
         let view = cx.new(|cx| Workspace::new(saved::Saved::default(), window, cx));
-        cx.set_global(Links(view.downgrade()));
         workspace = Some(view.clone());
         Root::new(view, window, cx)
     });

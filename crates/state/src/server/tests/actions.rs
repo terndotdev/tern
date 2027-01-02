@@ -101,6 +101,7 @@ fn effects(out: Out) -> Vec<String> {
         | Effect::Refocus(_)
         | Effect::Git(_)
         | Effect::Save(_)
+        | Effect::Leave(_)
         | Effect::Compose(_)
         | Effect::DraftBack(_)
         | Effect::EditOvertaken(_)

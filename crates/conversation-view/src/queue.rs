@@ -13,13 +13,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_conversation::user_message::{self, Attribution};
 use tern_conversation::{QueuedMessage, SentAttachment};
-use tern_protocol::ids::RunId;
+use tern_protocol::ids::{RunId, ThreadId};
 use tern_ui::Sends;
 use tern_ui::live_tooltip::LiveTooltip as _;
 use tern_ui::look::Lucide;
 use tern_ui::pictures::cover;
 
 use crate::images::{self, Images, SentImage, SentImageRef};
+use crate::rows::Titles;
 use crate::{Uses, user_messages};
 
 /// A longer queue shows its first messages and a button that shows the
@@ -38,6 +39,8 @@ pub enum QueueAsk {
     Remove(RunId),
     /// They open this folded message, or close it.
     Fold(RunId),
+    /// They open the thread whose agent sent a message.
+    OpenThread(ThreadId),
     /// They show the whole queue, or fold it to its first messages again.
     ShowAll,
 }
@@ -98,6 +101,7 @@ pub struct Queue<'a> {
     pub blocked: bool,
     /// The runs of the folded messages open.
     pub open: &'a HashSet<RunId>,
+    pub titles: &'a Titles,
     pub words: Words,
 }
 
@@ -117,6 +121,7 @@ pub fn queue(
         editing,
         blocked,
         open,
+        titles,
         words,
     } = queue;
     let Words {
@@ -238,8 +243,7 @@ pub fn queue(
                         .title
                         .map(|title| SharedString::from(title.to_owned())),
                     sender.linked,
-                    uses,
-                    cx,
+                    titles,
                 )
             });
             let folded = user_messages::Folded {
@@ -261,7 +265,8 @@ pub fn queue(
                 fold,
                 message
                     .sender
-                    .map(|sender| (sender.thread.clone(), sender.linked)),
+                    .filter(|sender| !sender.linked && titles.contains_key(sender.thread))
+                    .map(|sender| (sender.thread.clone(), asks.with(QueueAsk::OpenThread))),
                 uses,
                 cx,
             );

@@ -3,6 +3,7 @@
 #![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_conversation::file_links::{self as links, LinkItem};
+use tern_conversation_view::LinkItems;
 use tern_core::{menus, paths};
 use tern_notifications_view::mutes;
 use tern_sidebar::menus::{PickedAction, ProjectAction, ThreadAction};
@@ -310,6 +311,19 @@ impl Workspace {
             FileAction::Reveal => cx.reveal_path(std::path::Path::new(&path)),
             FileAction::OpenWithDefaultApp => cx.open_with_system(std::path::Path::new(&path)),
         }
+    }
+
+    /// What the menu of a link in a conversation offers as it opens.
+    pub(super) fn link_items(cx: &Context<Self>) -> LinkItems {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a menu opens outside the update of the window"
+        )]
+        let this = cx.weak_entity();
+        Box::new(move |href, cx| match this.upgrade() {
+            Some(this) => this.read(cx).link_menu(href),
+            None => Vec::new(),
+        })
     }
 
     /// What a link's menu offers: the file it names, opened here or on the

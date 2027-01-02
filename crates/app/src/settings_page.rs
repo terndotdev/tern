@@ -29,7 +29,6 @@ use tern_protocol::server::SettingsPatch;
 use crate::l10n::{Strings, t};
 use crate::prefs::{self, Appearance, Language, Prefs, TextSize};
 use crate::state::settings_page::{Left, Opened, Section, SettingsChange, What};
-use crate::workspace;
 use given::Given;
 use limits::ServerItem;
 use search::Searchable;
@@ -560,7 +559,7 @@ pub struct SettingsPage {
     /// The card under Appearance that stars tern on GitHub.
     star: Entity<StarCard>,
     performance: Entity<PerformanceView>,
-    _changes: [Subscription; 13],
+    _changes: [Subscription; 12],
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
@@ -597,15 +596,6 @@ impl SettingsPage {
         });
         let server = cx.subscribe_in(&given, window, |this, _, _: &given::Changed, window, cx| {
             this.leave_hidden_section(window, cx);
-            cx.notify();
-        });
-        let lock = cx.observe_global_in::<workspace::NodeLock>(window, |this, window, cx| {
-            if workspace::is_locked(cx) {
-                // The section on screen stays as it is, without the search
-                // that may have found it, which is off now.
-                this.search
-                    .update(cx, |search, cx| search.set_value("", window, cx));
-            }
             cx.notify();
         });
         let agents = cx.subscribe(&content, |_, _, changed, cx| match changed {
@@ -713,7 +703,6 @@ impl SettingsPage {
                 recording,
                 theme,
                 connecting,
-                lock,
             ],
         }
     }
@@ -876,10 +865,19 @@ impl SettingsPage {
         self.focus_handle.contains_focused(window, cx)
     }
 
-    /// Takes focus, unless something of the page that is still drawn has it.
-    pub fn keep_focus(&self, window: &mut Window, cx: &mut App) {
+    /// Follows tern being held to its start screen or let go. Takes focus, unless something of
+    /// the page that is still drawn has it.
+    pub(crate) fn follow_lock(&self, window: &mut Window, cx: &mut Context<Self>) {
         let searching = self.search.focus_handle(cx).is_focused(window);
-        let gone = searching && workspace::is_locked(cx);
+        let locked = self.given.read(cx).is_locked();
+        if locked {
+            // The section on screen stays as it is, without the search
+            // that may have found it, which is off now.
+            self.search
+                .update(cx, |search, cx| search.set_value("", window, cx));
+        }
+        cx.notify();
+        let gone = searching && locked;
         if gone || !self.focus_handle.contains_focused(window, cx) {
             self.focus(window, cx);
         }
@@ -889,7 +887,7 @@ impl SettingsPage {
     /// Cmd-F does on the page. The shortcuts' own search keeps it while it
     /// has it.
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if workspace::is_locked(cx) {
+        if self.given.read(cx).is_locked() {
             return;
         }
         let shortcut_search = self.shortcuts.read(cx).search().clone();
@@ -960,7 +958,7 @@ impl SettingsPage {
     ) -> AnyElement {
         let t = t(cx);
         let theme = cx.theme();
-        let locked = workspace::is_locked(cx);
+        let locked = self.given.read(cx).is_locked();
         // As Orca's settings list: a muted heading over each group, and a
         // row per section with its icon, filled while it shows.
         let headings = groups(t).into_iter().filter_map(|(heading, sections)| {
@@ -1311,7 +1309,7 @@ impl Render for SettingsPage {
             },
         );
         let found = search::find(&query, &searchable);
-        let locked = workspace::is_locked(cx);
+        let locked = self.given.read(cx).is_locked();
         let (chosen, drawn) = match self.given.read(cx).page() {
             Some(page) => (page.chosen, page.drawn),
             None => (Section::Appearance, None),

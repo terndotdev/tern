@@ -162,7 +162,7 @@ pub fn answer(
         time,
         closing,
     } = answer;
-    let uses = context.uses.clone();
+    let asks = context.asks.clone();
     let message = Message::new().id(id.clone());
     let theme = cx.theme();
     let copy = message_actions::copy_button(id, text, streaming, cx);
@@ -195,8 +195,8 @@ pub fn answer(
                         marks,
                         cx,
                     )
-                    .on_link_click(move |href, event, window, cx| {
-                        message_menu::follow_link(&uses, href, event, window, cx)
+                    .on_link_click(move |href, event, _, cx| {
+                        message_menu::follow_link(&asks, href, event, cx)
                     })
                     .motion(stream_fade(streaming)),
                 ),

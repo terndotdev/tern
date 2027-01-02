@@ -9,7 +9,7 @@ use tern_conversation_view::testing::question;
 use tern_providers_view::content::Content;
 use tern_ui::Sends;
 
-use super::testing::no_tasks;
+use super::testing::{no_links, no_tasks};
 use super::{PaneAsk, PaneView, ThreadId};
 use crate::state::{AnswerAsk, OpenTalk, ShownTalk, StreamId, TalkAsk};
 
@@ -25,7 +25,7 @@ fn a_pane_draws_its_value_and_asks_by_the_names_of_what_it_drew(cx: &mut TestApp
     });
     let (pane, cx) = cx.add_window_view(|window, cx| {
         let providers = cx.new(|_| Content::default());
-        PaneView::new(asks, &providers, &no_tasks(cx), window, cx)
+        PaneView::new(asks, &providers, &no_tasks(cx), no_links(), window, cx)
     });
     cx.simulate_resize(size(px(800.), px(700.)));
     let talk = OpenTalk {

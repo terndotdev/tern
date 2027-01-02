@@ -58,17 +58,15 @@ fn is_right_click(event: &ClickEvent) -> bool {
 /// Opens the link `href` in a message, or keeps it for the menu of the message where the
 /// click was with the right button. Shift opens a web page or an HTML file the other way
 /// from the user's choice.
-pub fn follow_link(
-    uses: &Uses,
-    href: &SharedString,
-    event: &ClickEvent,
-    window: &mut Window,
-    cx: &mut App,
-) {
+pub fn follow_link(asks: &Sends<RowAsk>, href: &SharedString, event: &ClickEvent, cx: &mut App) {
     if is_right_click(event) {
         cx.set_global(ClickedLink(Some(href.clone())));
     } else {
-        (uses.open_link)(href, event.modifiers().shift, window, cx);
+        let open = Ask::OpenLink {
+            href: href.clone(),
+            other_way: event.modifiers().shift,
+        };
+        asks.send(RowAsk::Window(open), cx);
     }
 }
 
@@ -150,11 +148,11 @@ pub fn menu(
                 LinkItem::OpenThread => t.link_open_thread,
                 LinkItem::CopyLink => t.copy_link,
             };
-            let (href, uses) = (href.clone(), uses.clone());
-            menu = menu.item(
-                PopupMenuItem::new(label)
-                    .on_click(move |_, window, cx| (uses.act_on_link)(&href, item, window, cx)),
-            );
+            let (href, asks) = (href.clone(), asks.clone());
+            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                let act = Ask::ActOnLink(href.clone(), item);
+                asks.send(RowAsk::Window(act), cx);
+            }));
         }
         menu = menu.separator();
     }

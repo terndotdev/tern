@@ -7,8 +7,8 @@
 //! section that takes no server, and nothing else ([`Workspace::render_locked`]). The actions,
 //! drops and fields of the rest are not in the window then, so no shortcut,
 //! menu item or press reaches them, and none needs a check of its own. What is
-//! heard without the window asks [`is_locked`]: the actions of `main`, the menu
-//! bar, a clicked notification and the settings page.
+//! heard without the window asks [`crate::is_locked`], as the actions of `main` and the menu
+//! bar do. A clicked notification and the settings page go by the state.
 #![expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
 
 use tern_connections_view::{front, node_lock};
@@ -19,17 +19,6 @@ use crate::state::FileChange;
 
 #[cfg(test)]
 mod tests;
-
-/// Whether tern is held to its start screen, for what is not the workspace's.
-pub(crate) struct NodeLock(bool);
-
-impl Global for NodeLock {}
-
-/// Whether nothing of tern works but its start screen and the settings that
-/// take no server.
-pub(crate) fn is_locked(cx: &App) -> bool {
-    cx.try_global::<NodeLock>().is_some_and(|lock| lock.0)
-}
 
 impl Workspace {
     /// Follows whether tern is held to its start screen, and says whether it
@@ -50,8 +39,8 @@ impl Workspace {
             // What had the focus before the settings opened is not drawn any
             // more, whether tern locks or lets go.
             self.stage.pages.forget_before();
-            cx.set_global(NodeLock(locked));
-            crate::set_menus(cx);
+            self.surround_settings(cx);
+            crate::set_locked(locked, cx);
             self.settle_focus(cx);
             cx.notify();
         }
@@ -108,7 +97,7 @@ impl Workspace {
                 }
                 let this = workspace.read(cx);
                 match this.stage.pages.settings().cloned() {
-                    Some(page) => page.update(cx, |page, cx| page.keep_focus(window, cx)),
+                    Some(page) => page.update(cx, |page, cx| page.follow_lock(window, cx)),
                     None => this.stage.chrome.focus_handle.clone().focus(window, cx),
                 }
             });

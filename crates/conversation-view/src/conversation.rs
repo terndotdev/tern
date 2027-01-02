@@ -31,7 +31,7 @@ use crate::images::{ImageAsk, Images, SentImages};
 use crate::mcp_sign_in::McpSignIns;
 use crate::queue::QueueAsk;
 use crate::rows::{
-    self, DrawPage, List, LiveOutput, Row, RowAsk, RowContext, Source, Texts, relayout,
+    self, DrawPage, List, LiveOutput, Row, RowAsk, RowContext, Source, Texts, Titles, relayout,
 };
 use crate::steps::{Need, StepRetry};
 use crate::{Uses, mcp_sign_in, older};
@@ -105,8 +105,9 @@ pub struct Conversation {
     /// images a step opened are found in.
     folder: Option<SharedString>,
     rows: Rc<[Row]>,
-    /// The threads that the rows and the queue name by their titles, and the titles they had.
-    named: Vec<(ThreadId, Option<String>)>,
+    /// The threads that the rows and the queue name by their titles.
+    named: Vec<ThreadId>,
+    titles: Titles,
     /// The rows of the server that these titles are of, unless another thread is named since.
     titled: Option<Unique>,
     rail: rail::Rail,
@@ -201,6 +202,7 @@ impl Conversation {
             folder: None,
             rows: Rc::from([]),
             named: Vec::new(),
+            titles: Titles::default(),
             titled: None,
             rail: rail::Rail::default(),
             stale: false,
@@ -308,8 +310,7 @@ impl Conversation {
     /// The threads that it names by their titles, which are not in its own thread's items. None
     /// while it has the titles that they had in `rows`, the server's rows as they are now.
     pub fn named_threads(&self, rows: Unique) -> impl Iterator<Item = &ThreadId> {
-        let named = self.named.iter().filter(move |_| self.titled != Some(rows));
-        named.map(|(thread, _)| thread)
+        self.named.iter().filter(move |_| self.titled != Some(rows))
     }
 
     /// Takes the titles that the threads of [`Self::named_threads`] have in `rows`, in their
@@ -321,21 +322,21 @@ impl Conversation {
         cx: &mut Context<Self>,
     ) {
         self.titled = Some(rows);
-        for ((_, before), title) in self.named.iter_mut().zip(titles) {
-            if *before != title {
-                *before = title;
-                cx.notify();
-            }
+        let titles = self.named.iter().zip(titles);
+        let titles = titles.filter_map(|(thread, title)| Some((thread.clone(), title?)));
+        let titles: HashMap<_, _> = titles.collect();
+        if *self.titles != titles {
+            self.titles = Rc::new(titles);
+            cx.notify();
         }
     }
 
     /// Takes note of the threads that are named now.
     fn read_named(&mut self) {
         let mut named = rows::named_threads(&self.rows, &self.thread.queued_messages());
-        self.named.retain(|(thread, _)| named.remove(thread));
+        self.named.retain(|thread| named.remove(thread));
         if !named.is_empty() {
             self.titled = None;
-            let named = named.into_iter().map(|thread| (thread, None));
             self.named.extend(named);
         }
     }
@@ -343,6 +344,8 @@ impl Conversation {
     /// Shows its text in `locale`, rebuilding what was built in another.
     pub fn relocalize(&mut self, locale: Locale, window: &mut Window, cx: &mut Context<Self>) {
         self.locale = locale;
+        // That of a workflow's step is another in each language.
+        self.titled = None;
         self.relocalize_find(locale, window, cx);
         self.set_rows(cx);
     }
@@ -703,6 +706,7 @@ impl Conversation {
     pub fn row_context(&self) -> RowContext {
         RowContext {
             uses: self.uses.clone(),
+            titles: self.titles.clone(),
             asks: self.row_asks.clone(),
             images: self.images.clone(),
             folder: self.folder.clone(),

@@ -75,7 +75,7 @@ impl Workspace {
     /// lets it go.
     fn when_saved(&mut self, targets: Vec<SaveTarget>, then: Then, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let deadline = Instant::now() + file_saves::QUIT_WAIT;
+            let deadline = Instant::now() + crate::state::QUIT_WAIT;
             loop {
                 let settled = this.read_with(cx, |this, _| {
                     let saves = this.state.file_saves();

@@ -145,7 +145,12 @@ impl Workspace {
                     rows: self.stage.conversations.main.read(cx).rows_in_view(cx),
                 };
                 UnderWay::start(Going::Scrolling(scroll), cx);
-                window.on_next_frame(turn_wheel);
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "the next frame comes once this update is over"
+                )]
+                let this = cx.weak_entity();
+                window.on_next_frame(move |window, cx| turn_wheel(&this, window, cx));
             }
             Request::Look => {
                 let shown = self.stage.conversations.main.read(cx).shown(window, cx);
@@ -155,11 +160,6 @@ impl Workspace {
         // What was asked for can be there already, which only a frame says.
         cx.notify();
     }
-}
-
-/// The workspace of the window, outside of its own update.
-fn workspace(cx: &App) -> Option<Entity<Workspace>> {
-    cx.try_global::<Links>()?.0.upgrade()
 }
 
 /// Takes the pointer off what it rests on. GPUI reads where the real one is as
@@ -179,9 +179,13 @@ fn take_pointer_away(window: &mut Window, cx: &mut App) {
 /// when a person scrolls: from here on nothing tells the two apart. While the
 /// reader stands at the top and waits for a page, it only looks again at the
 /// next frame.
-fn turn_wheel(window: &mut Window, cx: &mut App) {
-    let Some(workspace) = workspace(cx) else {
+fn turn_wheel(this: &WeakEntity<Workspace>, window: &mut Window, cx: &mut App) {
+    let Some(workspace) = this.upgrade() else {
         return;
+    };
+    let again = {
+        let this = this.clone();
+        move |window: &mut Window, cx: &mut App| turn_wheel(&this, window, cx)
     };
     let Some(Going::Scrolling(mut scroll)) = UnderWay::take(cx) else {
         return;
@@ -198,7 +202,7 @@ fn turn_wheel(window: &mut Window, cx: &mut App) {
             // The wheel asks for the page, and moves nothing.
             Older::There => {}
         }
-        window.on_next_frame(turn_wheel);
+        window.on_next_frame(again);
     } else {
         scroll.turned = Some(Instant::now());
     }
@@ -223,8 +227,13 @@ fn turn_wheel(window: &mut Window, cx: &mut App) {
 }
 
 /// Goes on with what was asked for, once the frame painted at `at` is drawn.
-pub(super) fn frame_drawn(at: Instant, window: &mut Window, cx: &mut App) {
-    let Some(workspace) = workspace(cx) else {
+pub(super) fn frame_drawn(
+    this: &WeakEntity<Workspace>,
+    at: Instant,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(workspace) = this.upgrade() else {
         return;
     };
     let Some(going) = UnderWay::take(cx) else {
@@ -264,7 +273,8 @@ pub(super) fn frame_drawn(at: Instant, window: &mut Window, cx: &mut App) {
                     return crate::perf::mark("scrolled");
                 }
             }
-            window.on_next_frame(turn_wheel);
+            let this = this.clone();
+            window.on_next_frame(move |window, cx| turn_wheel(&this, window, cx));
             Going::Scrolling(scroll)
         }
     };

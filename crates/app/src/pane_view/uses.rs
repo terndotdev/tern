@@ -3,10 +3,10 @@
 use std::collections::HashMap;
 
 use gpui_kit::{App, Entity, IntoElement as _};
-use tern_conversation_view::Uses;
 use tern_conversation_view::conversation::Look;
 use tern_conversation_view::rows::Changes;
 use tern_conversation_view::user_messages::ScheduleLabels;
+use tern_conversation_view::{LinkItems, Uses};
 use tern_git::changes::{self, TurnChanges};
 use tern_protocol::ids::TurnItemId;
 use tern_protocol::thread::ThreadProjection;
@@ -14,11 +14,15 @@ use tern_providers_view::content::Content;
 use tern_scheduled_view::content::Content as Tasks;
 
 use super::column_width;
-use crate::{prefs, workspace};
+use crate::prefs;
 
 /// `providers` has the accounts to switch to, and `tasks` the titles of those that sent a
 /// message.
-pub(super) fn uses(providers: Entity<Content>, tasks: Entity<Tasks>) -> Uses {
+pub(super) fn uses(
+    providers: Entity<Content>,
+    tasks: Entity<Tasks>,
+    link_items: LinkItems,
+) -> Uses {
     Uses {
         changes: turn_changes,
         counts: |additions, deletions, cx| {
@@ -34,8 +38,6 @@ pub(super) fn uses(providers: Entity<Content>, tasks: Entity<Tasks>) -> Uses {
         mute_notices: |server, failure, cx| {
             prefs::set_mcp_notice_muted(server, failure, true, cx);
         },
-        thread_title: workspace::thread_title,
-        open_thread: workspace::open_thread,
         task_title: Box::new(move |task, cx| tasks.read(cx).title(task)),
         open_scheduled_tasks: |window, cx| {
             window.dispatch_action(Box::new(crate::OpenScheduledTasks), cx);
@@ -50,9 +52,7 @@ pub(super) fn uses(providers: Entity<Content>, tasks: Entity<Tasks>) -> Uses {
         show_mentions: tern_composer::composer_menu::show_mentions,
         queue: super::queue::words,
         size_label: tern_composer::attachments::format_size,
-        open_link: workspace::open_link,
-        link_items: workspace::link_menu,
-        act_on_link: workspace::act_on_link,
+        link_items,
     }
 }
 

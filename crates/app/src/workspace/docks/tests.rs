@@ -22,10 +22,10 @@ use tern_scheduled::testing::workflow_run;
 use crate::prefs;
 use crate::state::ListingKind;
 use crate::state::{Input, PageChange, TabChange};
+use crate::workspace::Workspace;
 use crate::workspace::test_support::{
     self, FOLDER, SERVER, answer, open_window, receive_workflows, thread,
 };
-use crate::workspace::{Links, Workspace};
 
 mod release;
 
@@ -200,9 +200,6 @@ fn kept(prefs: &prefs::Prefs, server: &str, id: &str, tab: Option<TabKind>) -> f
 fn open_wide(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     let (workspace, cx) = open_window(cx);
     cx.simulate_resize(size(px(2400.), px(900.)));
-    cx.update(|_, cx| {
-        cx.set_global(Links(workspace.downgrade()));
-    });
     (workspace, cx)
 }
 

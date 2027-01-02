@@ -453,8 +453,8 @@ impl Composer {
                     // text places the caret, and ⌘⇧-click opens it the
                     // other way; any other click edits.
                     .capture_any_mouse_down({
-                        let (field, open_link) = (field.clone(), self.uses.open_link);
-                        move |event, window, cx| {
+                        let field = field.clone();
+                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             if event.button != MouseButton::Left || !event.modifiers.secondary(cx) {
                                 return;
                             }
@@ -464,8 +464,12 @@ impl Composer {
                             };
                             window.prevent_default();
                             cx.stop_propagation();
-                            open_link(&href, event.modifiers.shift, window, cx);
-                        }
+                            let open = Ask::OpenLink {
+                                href: href.to_string(),
+                                other_way: event.modifiers.shift,
+                            };
+                            this.ask(open, cx);
+                        })
                     })
                     .on_mouse_move({
                         let (field, hover) = (field.clone(), self.link_hover.clone());

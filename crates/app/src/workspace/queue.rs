@@ -521,6 +521,7 @@ impl Workspace {
             }
             Effect::FormAnswered { form, answer } => self.stage.pages.answer_form(form, *answer),
             Effect::Save(effect) => self.follow_save(effect),
+            Effect::Leave(effect) => self.follow_leaving(effect, cx),
             Effect::Compose(Compose { pane, text, files }) => {
                 let pictures = &self.stage.conversations.pictures;
                 let files = files.map(|files| pictures.take_back(files));

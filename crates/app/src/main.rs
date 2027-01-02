@@ -19,6 +19,9 @@ mod tooltips;
 mod window_state;
 mod workspace;
 
+use std::cell::OnceCell;
+use std::rc::Rc;
+
 use gpui_kit::*;
 use tern_composer_view::text::t as composer_text;
 use tern_connections::saved;
@@ -34,10 +37,11 @@ use tern_sidebar_view::text::t as sidebar_text;
 #[cfg(feature = "split")]
 use tern_state as state;
 use tern_terminal_view::ToggleTerminal;
-use tern_ui::text;
+use tern_ui::{Sends, text};
 
 use crate::prefs::{Appearance, Language, Prefs};
-use crate::workspace::Workspace;
+use crate::state::Leave;
+use crate::workspace::{FromApp, Workspace};
 
 gpui_kit::actions!(
     tern,
@@ -189,24 +193,58 @@ fn servers() -> saved::Saved {
     saved
 }
 
-/// What the menu bar shows of the server on screen, which the window says. The menus are also
-/// made again where no window is at hand, as the shortcuts change.
-#[derive(Default, Clone, Copy)]
-struct OfServer {
-    /// Whether it suggests the next prompt, once it said so.
+/// What the app has of its window outside of every view: the one way in, by which it can ask
+/// and read nothing, and what the menus go by, which the window says. They are also made again
+/// where no window is at hand, as the shortcuts change.
+#[derive(Default)]
+struct OfWindow {
+    /// Once there is the window.
+    hears: Option<Sends<FromApp>>,
+    /// Whether the server on screen suggests the next prompt, once it said so.
     suggestions: Option<bool>,
+    /// Whether that one runs workflows.
     workflows: bool,
+    /// Whether tern is held to its start screen for want of Node.
+    locked: bool,
 }
 
-impl Global for OfServer {}
+impl Global for OfWindow {}
+
+/// Asks the window for this from outside of every view.
+pub(crate) fn tell(ask: FromApp, cx: &mut App) {
+    let of_window = cx.try_global::<OfWindow>();
+    match (of_window.and_then(|window| window.hears.clone()), ask) {
+        (Some(hears), ask) => hears.send(ask, cx),
+        (None, FromApp::Leave(why)) => workspace::leave_without_window(why, cx),
+        // There is nothing to show it in yet.
+        (None, _) => {}
+    }
+}
+
+/// Has the window hear what comes from outside of its views from now on.
+pub(crate) fn hear_outside(hears: Sends<FromApp>, cx: &mut App) {
+    cx.default_global::<OfWindow>().hears = Some(hears);
+}
 
 /// Has the menu bar show `settings`, those of the server on screen.
 pub(crate) fn set_server_menus(settings: Option<&ServerSettings>, cx: &mut App) {
-    cx.set_global(OfServer {
-        suggestions: settings.map(|settings| settings.prompt_suggestions_enabled),
-        workflows: settings_page::given::runs_workflows(settings),
-    });
+    let of_window = cx.default_global::<OfWindow>();
+    of_window.suggestions = settings.map(|settings| settings.prompt_suggestions_enabled);
+    of_window.workflows = settings_page::given::runs_workflows(settings);
     set_menus(cx);
+}
+
+/// Has the menus and the shortcuts work only as far as they do without Node, or all of them.
+pub(crate) fn set_locked(locked: bool, cx: &mut App) {
+    cx.default_global::<OfWindow>().locked = locked;
+    set_menus(cx);
+}
+
+/// Whether nothing of tern works but its start screen and the settings that
+/// take no server.
+pub(crate) fn is_locked(cx: &App) -> bool {
+    cx.try_global::<OfWindow>()
+        .is_some_and(|window| window.locked)
 }
 
 /// The menu bar, with the settings it shows checked as they are now.
@@ -237,10 +275,9 @@ pub(crate) fn set_menus(cx: &mut App) {
         disabled: false,
     };
     // Unknown until the server sends its settings.
-    let OfServer {
-        suggestions,
-        workflows,
-    } = cx.try_global().copied().unwrap_or_default();
+    let of_window = cx.try_global::<OfWindow>();
+    let suggestions = of_window.and_then(|window| window.suggestions);
+    let workflows = of_window.is_some_and(|window| window.workflows);
     let choice =
         |label: &'static str, action: Box<dyn Action>, choice: OpenWith| MenuItem::Action {
             name: label.into(),
@@ -426,7 +463,7 @@ pub(crate) fn set_menus(cx: &mut App) {
             },
         ]),
     ];
-    if workspace::is_locked(cx) {
+    if is_locked(cx) {
         for menu in &mut menus {
             turn_off(menu);
         }
@@ -482,7 +519,7 @@ fn turn_off(menu: &mut Menu) -> bool {
 /// where a shortcut does no more than the menu item it stands for.
 fn unless_locked<A: Action>(cx: &mut App, listener: impl Fn(&A, &mut App) + 'static) {
     cx.on_action(move |action: &A, cx| {
-        if !workspace::is_locked(cx) {
+        if !is_locked(cx) {
             listener(action, cx);
         }
     });
@@ -518,126 +555,6 @@ fn hear_appearance_and_language(cx: &mut App) {
     cx.on_action(move |_: &LanguageKorean, cx| korean(cx));
 }
 
-/// The window with the workspace in it, where the settings open.
-struct MainWindow(AnyWindowHandle);
-
-impl Global for MainWindow {}
-
-/// Shows the settings in the main window, unless they are already shown.
-fn open_settings(cx: &mut App) {
-    let (Some(MainWindow(window)), Some(workspace::Links(workspace))) = (
-        cx.try_global::<MainWindow>(),
-        cx.try_global::<workspace::Links>(),
-    ) else {
-        return;
-    };
-    let (window, workspace) = (*window, workspace.clone());
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "deferred until the window's own update is over"
-    )]
-    let _ = window.update(cx, |_, window, cx| {
-        workspace.update(cx, |workspace, cx| workspace.open_settings(window, cx))
-    });
-}
-
-/// Shows the scheduled tasks in the settings, with the form for a new one
-/// when `new` says so.
-fn open_scheduled_tasks(new: bool, cx: &mut App) {
-    let (Some(MainWindow(window)), Some(workspace::Links(workspace))) = (
-        cx.try_global::<MainWindow>(),
-        cx.try_global::<workspace::Links>(),
-    ) else {
-        return;
-    };
-    let (window, workspace) = (*window, workspace.clone());
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "deferred until the window's own update is over"
-    )]
-    let _ = window.update(cx, |_, window, cx| {
-        workspace.update(cx, |workspace, cx| {
-            workspace.open_scheduled_tasks(new, window, cx)
-        })
-    });
-}
-
-/// The workspace normally sees Find on the focus path. An open page can
-/// still take it after a focused control leaves the tree.
-fn find_without_workspace_focus(cx: &mut App) {
-    let (Some(MainWindow(window)), Some(workspace::Links(workspace))) = (
-        cx.try_global::<MainWindow>(),
-        cx.try_global::<workspace::Links>(),
-    ) else {
-        return;
-    };
-    if cx.active_window() != Some(*window) {
-        return;
-    }
-    let (window, workspace) = (*window, workspace.clone());
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "deferred until the window's own update is over"
-    )]
-    let _ = window.update(cx, |_, window, cx| {
-        if window
-            .context_stack()
-            .iter()
-            .any(|context| context.contains(workspace::CONTEXT))
-        {
-            return;
-        }
-        let _ = workspace.update(cx, |workspace, cx| workspace.find_on_open_page(window, cx));
-    });
-}
-
-/// Brings tern forward on what a clicked notification is about.
-fn open_clicked(click: tern_notifications_view::notify::Click, cx: &mut App) {
-    let open = |cx: &mut App| {
-        let Some(workspace::Links(workspace)) = cx.try_global::<workspace::Links>() else {
-            return false;
-        };
-        workspace
-            .clone()
-            .update(cx, |workspace, cx| workspace.open_notified(&click.key, cx))
-            .unwrap_or(false)
-    };
-    // Linux and Windows invalidate dismissed banners. Resolve the click
-    // before focusing the window, since focus can retire the visible alert.
-    let open_before_focus = cfg!(any(target_os = "linux", windows));
-    if open_before_focus && (!click.is_current() || !open(cx)) {
-        return;
-    }
-    cx.activate(true);
-    if let Some(&MainWindow(window)) = cx.try_global::<MainWindow>() {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "a click on a notification comes outside every update"
-        )]
-        let _ = window.update(cx, |_, window, _| click.activate(window));
-    }
-    if !open_before_focus {
-        open(cx);
-    }
-}
-
-fn open_toast(key: &str, cx: &mut App) {
-    let Some(&MainWindow(window)) = cx.try_global::<MainWindow>() else {
-        return;
-    };
-    let Some(workspace::Links(workspace)) = cx.try_global::<workspace::Links>() else {
-        return;
-    };
-    let workspace = workspace.clone();
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "deferred until the window's own update is over"
-    )]
-    let _ = window.update(cx, |_, window, cx| {
-        let _ = workspace.update(cx, |workspace, cx| workspace.open_toast(key, window, cx));
-    });
-}
-
 #[cfg(target_os = "linux")]
 const LINUX_APP_ID: &str = "io.github.terndotdev.tern";
 
@@ -653,21 +570,21 @@ fn main() -> std::process::ExitCode {
         .with_assets(tern_ui::assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            let open_toast = |key: &str, cx: &mut App| tell(FromApp::Toast(key.to_owned()), cx);
             tern_notifications_view::toast::install(open_toast, cx);
             tooltips::install(cx);
-            cx.on_action(|_: &Quit, cx| workspace::quit_when_saved(cx));
-            // Heard wherever focus is. Deferred, because a shortcut runs while
-            // its window is borrowed, and the settings open in that window.
-            cx.on_action(|_: &OpenSettings, cx| cx.defer(open_settings));
+            cx.on_action(|_: &Quit, cx| tell(FromApp::Leave(Leave::Quit), cx));
+            // Heard wherever focus is.
+            cx.on_action(|_: &OpenSettings, cx| tell(FromApp::OpenSettings, cx));
             unless_locked(cx, |_: &FindInThread, cx| {
                 cx.propagate();
-                cx.defer(find_without_workspace_focus);
+                tell(FromApp::Find, cx);
             });
             unless_locked(cx, |_: &OpenScheduledTasks, cx| {
-                cx.defer(|cx| open_scheduled_tasks(false, cx))
+                tell(FromApp::OpenScheduledTasks { new: false }, cx);
             });
             unless_locked(cx, |_: &NewScheduledTask, cx| {
-                cx.defer(|cx| open_scheduled_tasks(true, cx))
+                tell(FromApp::OpenScheduledTasks { new: true }, cx);
             });
             prefs::install(prefs::load(), cx);
             tern_terminal_view::terminal_view::init(cx);
@@ -729,32 +646,38 @@ fn main() -> std::process::ExitCode {
             if let Some(mut clicks) = tern_notifications_view::notify::start(cx) {
                 cx.spawn(async move |cx| {
                     while let Some(click) = clicks.recv().await {
-                        cx.update(|cx| open_clicked(click, cx));
+                        cx.update(|cx| tell(FromApp::Clicked(click), cx));
                     }
                 })
                 .detach();
             }
             set_menus(cx);
-            tern_updater_view::updater::init(workspace::update_when_saved, cx);
+            let update = |cx: &mut App| tell(FromApp::Leave(Leave::Update), cx);
+            tern_updater_view::updater::init(update, cx);
             crash_reports::install(run, cx);
+            // The main window with the workspace in it, once it opened.
+            let main: Rc<OnceCell<(AnyWindowHandle, WeakEntity<Workspace>)>> = Rc::default();
             // tern's server stops with it, after the last file edits.
-            cx.on_app_quit(|cx| {
-                workspace::finish_file_saves(cx);
-                workspace::finish_fronts(cx);
-                crash_reports::end(cx);
-                async {}
+            cx.on_app_quit({
+                let main = main.clone();
+                move |cx| {
+                    let workspace = main.get().and_then(|(_, workspace)| workspace.upgrade());
+                    workspace::finish_file_saves(workspace, cx);
+                    workspace::finish_fronts(cx);
+                    crash_reports::end(cx);
+                    async {}
+                }
             })
             .detach();
             // Closing the main window ends the app, as on other desktop
             // clients, along with a screen opened in a window of its own.
-            cx.on_window_closed(|cx, _| {
-                let main_open = cx
-                    .try_global::<MainWindow>()
-                    .is_none_or(|MainWindow(main)| {
-                        cx.windows()
-                            .iter()
-                            .any(|window| window.window_id() == main.window_id())
-                    });
+            let opens = main.clone();
+            cx.on_window_closed(move |cx, _| {
+                let main_open = main.get().is_none_or(|(main, _)| {
+                    let windows = cx.windows();
+                    let mut open = windows.iter();
+                    open.any(|window| window.window_id() == main.window_id())
+                });
                 if cx.windows().is_empty() || !main_open {
                     cx.quit();
                 }
@@ -790,14 +713,21 @@ fn main() -> std::process::ExitCode {
                         }
                     })
                     .detach();
-                // Closing it quits, once the files the user edited are saved.
-                window.on_window_should_close(cx, |_, cx| workspace::close_when_saved(cx));
                 let workspace = cx.new(|cx| Workspace::new(servers, window, cx));
+                // Closing it quits, once the files the user edited are saved.
+                let closing = workspace.downgrade();
+                window.on_window_should_close(cx, move |_, cx| {
+                    let closes = closing.update(cx, |this, cx| this.may_close(cx));
+                    closes.unwrap_or(true)
+                });
                 workspace.update(cx, |workspace, cx| {
                     window_state::track(window, cx);
                     workspace.follow_requests(window, cx);
                 });
-                cx.set_global(workspace::Links(workspace.downgrade()));
+                let handle = window.window_handle();
+                hear_outside(workspace::hears(&workspace, handle), cx);
+                // There is one.
+                let _ = opens.set((handle, workspace.downgrade()));
                 crash_reports::follow(&workspace, cx);
                 workspace
             });
@@ -809,7 +739,6 @@ fn main() -> std::process::ExitCode {
                 cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
                 return;
             };
-            cx.set_global(MainWindow(main_window));
             if let Some(taken) = taken {
                 #[expect(
                     clippy::disallowed_methods,

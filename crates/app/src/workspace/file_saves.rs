@@ -20,14 +20,17 @@ use tern_protocol::project::{
 use tern_ui::number_setting;
 
 use super::*;
-use crate::state::{OpenFile, Reply, SaveChange, SaveEffect, Slot, WriteRequest, Wrote};
-
-/// How long quitting waits for the last writes before it goes anyway, and
-/// how long a save the user asked for before closing is waited for.
-pub(super) const QUIT_WAIT: Duration = Duration::from_secs(3);
+use crate::state::{
+    Leave, LeaveChange, LeaveEffect, OpenFile, QUIT_WAIT, Reply, SaveChange, SaveEffect, Slot,
+    WriteRequest, Wrote,
+};
 
 /// How long a quit sent by macOS, which did not wait, still waits for them.
 const LAST_WRITES_WAIT: Duration = Duration::from_secs(1);
+
+/// How often the window looks whether the numbers entered in the settings are saved, as tern
+/// is to end.
+const LOOK_AGAIN: Duration = Duration::from_millis(50);
 
 fn write_input(target: &SaveTarget, contents: String) -> WriteFileInput {
     WriteFileInput {
@@ -37,92 +40,28 @@ fn write_input(target: &SaveTarget, contents: String) -> WriteFileInput {
     }
 }
 
-/// How tern ends once the files are saved: for good, or to open again.
-type Leave = fn(&mut App);
-
-fn quit(cx: &mut App) {
-    cx.quit();
-}
-
-/// Quits once every file the user edited is written, or after
-/// [`QUIT_WAIT`] when the server does not answer, so a quit right after
-/// typing keeps the edit. With auto save off, it asks first about the
-/// edits not saved.
-pub fn quit_when_saved(cx: &mut App) {
-    leave_when_saved(quit, cx);
-}
-
-/// A failed or timed-out autosave counts as settled for ordinary quit,
-/// but an update must leave the app open so the person can recover it.
-pub fn update_when_saved(cx: &mut App) {
-    leave_when_saved(finish_update, cx);
-}
-
-fn finish_update(cx: &mut App) {
-    let saved = cx
-        .try_global::<Links>()
-        .and_then(|Links(w)| w.upgrade())
-        .is_some_and(|workspace| {
-            let saves = workspace.read(cx).state.file_saves();
-            saves.all_settled() && saves.unsaved().is_empty()
-        });
-    tern_updater_view::updater::after_save(saved, cx);
-}
-
-/// [`quit_when_saved`], and opens tern again.
-pub fn restart_when_saved(cx: &mut App) {
-    leave_when_saved(App::restart, cx);
-}
-
-fn leave_when_saved(leave: Leave, cx: &mut App) {
-    if ask_before_leaving(leave, cx) {
-        return;
-    }
-    if !save_all(cx) {
-        wait_then_leave(leave, cx);
-    } else {
-        leave(cx);
+/// Ends tern for `why`. `saved` says whether everything is, which an update asks for: it
+/// leaves the app open so the person can recover the edits.
+fn end(why: Leave, saved: bool, cx: &mut App) {
+    match why {
+        Leave::Quit => cx.quit(),
+        Leave::Restart => cx.restart(),
+        Leave::Update => tern_updater_view::updater::after_save(saved, cx),
     }
 }
 
-/// Whether the main window may close now. Closing it quits the app, so
-/// with edits still on their way it waits for them, then quits. With auto
-/// save off, it asks first about the edits not saved.
-pub fn close_when_saved(cx: &mut App) -> bool {
-    if ask_before_leaving(quit, cx) {
-        return false;
-    }
-    if save_all(cx) {
-        return true;
-    }
-    wait_then_leave(quit, cx);
-    false
-}
-
-/// Asks whether to save the edits not saved, with auto save off, before
-/// tern ends, and whether it asked. The answer calls `leave` once they are
-/// saved or discarded.
-fn ask_before_leaving(leave: Leave, cx: &mut App) -> bool {
-    let Some(workspace) = cx.try_global::<Links>().and_then(|Links(w)| w.upgrade()) else {
-        return false;
-    };
-    workspace.update(cx, |workspace, cx| {
-        let unsaved = workspace.state.unsaved();
-        if unsaved.is_empty() {
-            return false;
-        }
-        workspace.ask_unsaved(unsaved, move |_, cx| wait_then_leave(leave, cx), cx);
-        true
-    })
+/// The same where there is no window, and so no file that the user edits.
+pub fn leave_without_window(why: Leave, cx: &mut App) {
+    end(why, false, cx);
 }
 
 /// For a quit that did not ask first, such as logging out: sends the last
 /// writes and waits a moment for them, before tern's server stops. With
 /// auto save off too, since there is no one to ask and an edit let go
 /// without a word is worse than one written.
-pub fn finish_file_saves(cx: &mut App) {
+pub fn finish_file_saves(workspace: Option<Entity<Workspace>>, cx: &mut App) {
     number_setting::save_all(cx);
-    let Some(workspace) = cx.try_global::<Links>().and_then(|Links(w)| w.upgrade()) else {
+    let Some(workspace) = workspace else {
         return;
     };
     let answers = workspace.update(cx, |workspace, cx| workspace.last_writes(cx));
@@ -139,54 +78,70 @@ pub fn finish_file_saves(cx: &mut App) {
         .block_with_timeout(LAST_WRITES_WAIT, all);
 }
 
-/// Saves what was entered in the settings and writes every file's last edits
-/// now, and whether all of it is done.
-fn save_all(cx: &mut App) -> bool {
-    let numbers = number_setting::save_all(cx);
-    save_files(cx) && numbers
-}
+impl Workspace {
+    /// Has tern end once every file the user edited is written, or after [`QUIT_WAIT`] when the
+    /// server does not answer, so a quit right after typing keeps the edit. With auto save
+    /// off, it asks first about the edits not saved.
+    pub(super) fn leave(&mut self, why: Leave, cx: &mut Context<Self>) {
+        let numbers_saved = self.save_numbers(cx);
+        self.change_leaving(LeaveChange::Asked { why, numbers_saved }, cx);
+    }
 
-/// Writes every file's last edits now, and whether all are written.
-fn save_files(cx: &mut App) -> bool {
-    let Some(workspace) = cx.try_global::<Links>().and_then(|Links(w)| w.upgrade()) else {
-        return true;
-    };
-    workspace.update(cx, |workspace, cx| {
-        workspace.change_saves(SaveChange::Ending, cx);
-        workspace.state.file_saves().all_settled()
-    })
-}
+    /// Whether the main window may close now. Closing it quits the app, so
+    /// with edits still on their way it waits for them, then quits. With auto
+    /// save off, it asks first about the edits not saved.
+    pub fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let numbers_saved = self.save_numbers(cx);
+        let reply = self.change_leaving(LeaveChange::Closing { numbers_saved }, cx);
+        matches!(reply, Some(Reply::Closes(true)))
+    }
 
-fn wait_then_leave(leave: Leave, cx: &mut App) {
-    let workspace = cx
-        .try_global::<Links>()
-        .map(|Links(workspace)| workspace.clone());
-    cx.spawn(async move |cx| {
-        let deadline = Instant::now() + QUIT_WAIT;
-        while Instant::now() < deadline {
-            cx.background_executor()
-                .timer(Duration::from_millis(50))
-                .await;
-            let saved = workspace.as_ref().is_none_or(|workspace| {
-                workspace
-                    .read_with(cx, |workspace, _| {
-                        workspace.state.file_saves().all_settled()
-                    })
-                    .unwrap_or(true)
-            });
-            if saved && cx.update(|cx| number_setting::all_saved(cx)) {
-                break;
+    /// Saves what was entered in the settings, unless the user is asked about a file first, and
+    /// says whether it is saved.
+    fn save_numbers(&self, cx: &mut Context<Self>) -> bool {
+        match self.state.unsaved().is_empty() {
+            true => number_setting::save_all(cx),
+            false => number_setting::all_saved(cx),
+        }
+    }
+
+    fn change_leaving(&mut self, change: LeaveChange, cx: &mut Context<Self>) -> Option<Reply> {
+        let reply = self.take_for_reply(Input::Leave(change), cx);
+        if !number_setting::all_saved(cx) {
+            let until = Instant::now() + QUIT_WAIT;
+            cx.spawn(async move |this, cx| {
+                while !cx.update(|cx| number_setting::all_saved(cx)) {
+                    if Instant::now() >= until {
+                        return; // tern waits no longer for them either.
+                    }
+                    cx.background_executor().timer(LOOK_AGAIN).await;
+                }
+                let _ = this.update(cx, |this, cx| {
+                    this.take(Input::Leave(LeaveChange::NumbersSaved), cx);
+                });
+            })
+            .detach();
+        }
+        reply
+    }
+
+    pub(super) fn follow_leaving(&mut self, effect: LeaveEffect, cx: &mut Context<Self>) {
+        match effect {
+            LeaveEffect::AskUnsaved(targets, why) => {
+                let goes_on = move |this: &mut Self, cx: &mut Context<Self>| {
+                    let numbers_saved = number_setting::all_saved(cx);
+                    this.change_leaving(LeaveChange::Answered { why, numbers_saved }, cx);
+                };
+                self.ask_unsaved(targets, goes_on, cx);
+            }
+            LeaveEffect::Leave(why) => {
+                let saves = self.state.file_saves();
+                let saved = saves.all_settled() && saves.unsaved().is_empty();
+                // The app says that it ends before it does, which the window hears.
+                cx.defer(move |cx| end(why, saved, cx));
             }
         }
-        // With auto save off, edits that could not be saved, such as a file
-        // that changed on disk, are not let go without asking again.
-        cx.update(|cx| {
-            if !ask_before_leaving(leave, cx) {
-                leave(cx);
-            }
-        });
-    })
-    .detach();
+    }
 }
 
 /// Has the server write `contents` to the file at `target`, which it goes on with though the
@@ -537,7 +492,7 @@ mod tests {
     use gpui_kit::{AppContext as _, Decorations, Modifiers, TestAppContext, px, size};
     use tern_connections::{local_server, saved};
 
-    use super::{Backend, Links, SaveChange, SaveTarget, ServerKey, Workspace};
+    use super::{Backend, SaveChange, SaveTarget, ServerKey, Workspace};
     use crate::prefs;
     use crate::workspace::test_support::SERVER;
 
@@ -567,7 +522,6 @@ mod tests {
         let mut workspace = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
             let view = cx.new(|cx| Workspace::new(saved::Saved::default(), window, cx));
-            cx.set_global(Links(view.downgrade()));
             workspace = Some(view.clone());
             Root::new(view, window, cx)
         });

@@ -46,6 +46,8 @@ pub(crate) struct Change {
 /// What is taken from the window each time that it draws.
 #[derive(Default)]
 pub(crate) struct Around {
+    /// Whether tern is held to its start screen, where only some sections open.
+    pub(crate) locked: bool,
     /// The server on screen, connected or not.
     pub(crate) server: Option<ServerKey>,
     /// Each server tern is connected to.
@@ -152,6 +154,10 @@ impl Given {
     /// The settings of the server on screen, unknown until it sends them.
     pub(crate) fn settings(&self) -> Option<&ServerSettings> {
         self.settings.as_ref()
+    }
+
+    pub(crate) fn is_locked(&self) -> bool {
+        self.around.locked
     }
 
     pub(crate) fn runs_workflows(&self) -> bool {

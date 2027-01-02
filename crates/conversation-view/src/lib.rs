@@ -58,4 +58,4 @@ pub mod user_messages;
 mod uses;
 pub mod viewer;
 
-pub use uses::Uses;
+pub use uses::{LinkItems, Uses};

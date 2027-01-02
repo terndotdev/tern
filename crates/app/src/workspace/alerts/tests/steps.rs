@@ -1,6 +1,7 @@
 //! Which requests of the agents that work on a run's steps show in the app, and
 //! what a click on one opens.
 
+use gpui_kit::App;
 use gpui_kit::test::TestWindowExt as _;
 use serde_json::json;
 use tern_protocol::ids::WorkflowRunId;
@@ -10,7 +11,7 @@ use tern_protocol::workflow::WorkflowRunStatus;
 use tern_scheduled::testing::{step_thread, subagent_thread};
 
 use super::*;
-use crate::workspace::Links;
+use crate::workspace::{FromApp, hears};
 
 /// The alert of the thread that a step of `run-2` works in.
 const STEP: &str = "wss://other.invalid#step";
@@ -238,9 +239,9 @@ fn both_in_scratch(cx: &mut TestAppContext) {
 /// Has what comes from outside of every view reach the window, as `main` does.
 fn hear_from_outside(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
-        cx.set_global(Links(workspace.downgrade()));
-        cx.set_global(crate::MainWindow(window.window_handle()));
-        toast::install(crate::open_toast, cx);
+        crate::hear_outside(hears(workspace, window.window_handle()), cx);
+        let open = |key: &str, cx: &mut App| crate::tell(FromApp::Toast(key.to_owned()), cx);
+        toast::install(open, cx);
         toast::set_main_window(window.window_handle(), cx);
     });
 }
@@ -323,20 +324,20 @@ fn outside_in_scratch(cx: &mut TestAppContext) {
     let on = |shown, thread: &str| (shown, Some(thread.to_owned()));
     // Nothing hears it before there is the window.
     cx.update(|_, cx| {
-        crate::open_settings(cx);
-        crate::open_toast(STEP, cx);
+        crate::tell(FromApp::OpenSettings, cx);
+        crate::tell(FromApp::Toast(STEP.to_owned()), cx);
     });
     assert_eq!(shown(cx), on(Shown::Thread, "a"));
 
     hear_from_outside(&workspace, cx);
-    cx.update(|_, cx| cx.defer(crate::open_settings));
+    cx.update(|_, cx| crate::tell(FromApp::OpenSettings, cx));
     assert_eq!(shown(cx), on(Shown::Settings, "a"));
     // What it is about is gone, so the user stays where they are.
     let gone = STEP.replace("step", "gone");
-    cx.update(|_, cx| cx.defer(move |cx| crate::open_toast(&gone, cx)));
+    cx.update(|_, cx| crate::tell(FromApp::Toast(gone), cx));
     assert_eq!(shown(cx).0, Shown::Settings);
-    cx.update(|_, cx| cx.defer(|cx| crate::open_toast(STEP, cx)));
+    cx.update(|_, cx| crate::tell(FromApp::Toast(STEP.to_owned()), cx));
     assert_eq!(shown(cx), on(Shown::Thread, "step"));
-    cx.update(|_, cx| cx.defer(|cx| crate::open_scheduled_tasks(false, cx)));
+    cx.update(|_, cx| crate::tell(FromApp::OpenScheduledTasks { new: false }, cx));
     assert_eq!(shown(cx).0, Shown::Settings);
 }

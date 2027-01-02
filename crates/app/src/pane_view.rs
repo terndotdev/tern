@@ -29,6 +29,7 @@ use tern_ui::Sends;
 use tern_ui::scroller::ScrollerState;
 
 pub use tern_composer_view::catalog::CommandCatalog;
+use tern_conversation_view::LinkItems;
 use tern_conversation_view::blank::{self, Blank};
 use tern_conversation_view::conversation::{self, Conversation};
 use tern_conversation_view::images::{self, ImageAsk, Images};
@@ -141,11 +142,12 @@ impl PaneView {
     }
 
     /// `providers` has the accounts that a run a limit stopped could go on with, and `tasks`
-    /// those that sent a message.
+    /// those that sent a message. `link_items` is what the window offers for a link.
     pub fn new(
         asks: Sends<PaneAsk>,
         providers: &Entity<Content>,
         tasks: &Entity<Tasks>,
+        link_items: LinkItems,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -158,7 +160,7 @@ impl PaneView {
             scroller: scroller.clone(),
             look: uses::look(cx),
             muted_notices: prefs::get(cx).muted_mcp_notices,
-            uses: Arc::new(uses::uses(providers.clone(), tasks.clone())),
+            uses: Arc::new(uses::uses(providers.clone(), tasks.clone(), link_items)),
             images: asks.with(PaneAsk::Image),
             home,
             on_read: pages::follow(&pages),

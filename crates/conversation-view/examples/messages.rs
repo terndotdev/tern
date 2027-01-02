@@ -177,6 +177,7 @@ impl Example {
             QueueAsk::SendNow(run) => println!("Send {} now", run.as_str()),
             QueueAsk::Edit(run) => self.editing = Some(run),
             QueueAsk::CancelEdit => self.editing = None,
+            QueueAsk::OpenThread(thread) => println!("Open the thread {}", thread.as_str()),
             QueueAsk::Remove(run) => self.queue.retain(|queued| queued.run != run),
             QueueAsk::Fold(run) => {
                 if !self.queue_open.remove(&run) {
@@ -282,6 +283,7 @@ impl Render for Page {
                 editing: example.editing.clone(),
                 blocked: false,
                 open: &example.queue_open,
+                titles: &context.titles,
                 words: (context.uses.queue)(cx),
             },
             &context.images,

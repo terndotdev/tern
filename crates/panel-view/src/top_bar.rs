@@ -7,6 +7,8 @@
 //! The app says what the bar shows in a [`TopBar`] and does what its buttons ask by
 //! [`Asks`].
 
+use std::rc::Rc;
+
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -50,7 +52,7 @@ pub struct TopBar {
 /// Whether the window may close now, when the bar's own close button asks. The app
 /// closes it later itself when it may not. The answer cannot wait for the update to end,
 /// so this is no [`Sends`].
-pub type MayClose = fn(&mut App) -> bool;
+pub type MayClose = Rc<dyn Fn(&mut App) -> bool>;
 
 /// The user shows or hides the sidebar.
 pub struct ToggleSidebar;

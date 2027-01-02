@@ -75,6 +75,7 @@ impl Workspace {
             Some((key.clone(), backend.clone()))
         });
         let mut around = Around {
+            locked: self.state.lock_reason().is_some(),
             server: self.servers().active_key().cloned(),
             connected: connected.collect(),
             sign_ins: Vec::new(),

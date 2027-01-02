@@ -211,6 +211,7 @@ impl Example {
                 })
                 .detach();
             }
+            Ask::OpenLink { href, .. } => cx.open_url(&href),
             // The example has no queue, no answers and no drafts.
             Ask::Resume
             | Ask::Attach

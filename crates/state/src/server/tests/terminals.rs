@@ -400,6 +400,7 @@ impl Window {
                 | Effect::FormAnswered { .. }
                 | Effect::Git(_)
                 | Effect::Save(_)
+                | Effect::Leave(_)
                 | Effect::Compose(_)
                 | Effect::DraftBack(_)
                 | Effect::EditOvertaken(_)

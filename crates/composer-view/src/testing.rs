@@ -22,8 +22,8 @@ use crate::catalog::CommandCatalog;
 use crate::composer::{Ask, Composer, Settings, Uses};
 use crate::intake::{self, Preview};
 
-/// What a composer uses where there is no app: the settings as they come, links that the
-/// system opens and no model menu.
+/// What a composer uses where there is no app: the settings as they come and no model
+/// menu.
 pub const USES: Uses = Uses {
     settings: |_| Settings {
         follow_up: FollowUp::Steer,
@@ -32,7 +32,6 @@ pub const USES: Uses = Uses {
         alternate_keys: None,
         alternate_is_enter: true,
     },
-    open_link: |href, _, _, cx| cx.open_url(href),
     open_models: |_, _| {},
 };
 
