@@ -5,9 +5,7 @@
 //!
 //! Positions are in the conversation area's own coordinates, as the player's.
 
-use crate::mini_player::{
-    self, Area, EDGE_GAP, Edge, Frame, Point, Size, clamp_position, fit_width, sane,
-};
+use crate::mini_player::{self, Area, EDGE_GAP, Edge, Frame, Point, Size, clamp_position, sane};
 
 /// The space between the card and the remote.
 pub const GAP: f32 = 8.;
@@ -19,6 +17,10 @@ pub const PADDING: f32 = 9.;
 /// How far past the card's edges the pointer is on it still, as its resize
 /// handles are.
 pub const CARD_REACH: f32 = 4.;
+
+/// How far rounding to whole points can put an edge past where there is room for it. The
+/// area's own edges need not be whole on a screen with more than one pixel to a point.
+const ROUNDING: f32 = 0.51;
 
 /// A side of the card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -186,13 +188,26 @@ fn make_room(card: Frame, aspect: f32, area: Area, remote: Size, sides: [Side; 2
                 width: area.width - 2. * EDGE_GAP - beside,
                 height: floor - 2. * EDGE_GAP,
             };
-            let size = fit_width(card.width, aspect, room, 0.);
+            // Rounded down, so that it does not take from the remote what there is for it.
+            let width = (card.width)
+                .min(room.width.floor())
+                .min((room.height * aspect).floor())
+                .max(1.);
+            let size = Size {
+                width,
+                height: (width / aspect).round(),
+            };
             let x = match side {
                 Side::Left => card.x.max(EDGE_GAP + beside),
                 Side::Right => card.x.min(area.width - EDGE_GAP - beside - size.width),
             };
             let y = card.y.min(floor - EDGE_GAP - size.height);
             let moved = Frame::at(clamp_position(Point { x, y }, area, size), size);
+            // Moved to the side it can stand over the composer, and be too tall for there.
+            let clear = area.floor(moved.x, moved.width) - EDGE_GAP;
+            if moved.bottom() > clear + ROUNDING {
+                continue;
+            }
             let Some(stands) = stand(moved, side, area, remote) else {
                 continue;
             };
@@ -275,14 +290,14 @@ fn stand(card: Frame, side: Side, area: Area, remote: Size) -> Option<Frame> {
     };
     let lowest = area.floor(x, remote.width) - EDGE_GAP;
     let middle = card.y + (card.height - remote.height) / 2.;
-    let y = middle.min(lowest - remote.height).max(EDGE_GAP).round();
+    let y = middle.round().min(lowest - remote.height).max(EDGE_GAP);
     let stands = Frame::at(Point { x, y }, remote);
-    let inside =
-        x >= EDGE_GAP && stands.right() <= area.width - EDGE_GAP && stands.bottom() <= lowest;
-    // The shorter of the two is wholly beside the longer one. Half a point is what
-    // rounding takes.
+    let inside = x >= EDGE_GAP - ROUNDING
+        && stands.right() <= area.width - EDGE_GAP + ROUNDING
+        && stands.bottom() <= lowest + ROUNDING;
+    // The shorter of the two is wholly beside the longer one.
     let within = |short: Frame, long: Frame| {
-        short.y >= long.y - 0.5 && short.bottom() <= long.bottom() + 0.5
+        short.y >= long.y - ROUNDING && short.bottom() <= long.bottom() + ROUNDING
     };
     (inside && (within(stands, card) || within(card, stands))).then_some(stands)
 }

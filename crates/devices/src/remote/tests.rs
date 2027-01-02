@@ -68,14 +68,16 @@ fn check(placed: Placed, aspect: f32, area: Area, what: &str) {
         Side::Right => remote.x - card.right(),
         Side::Left => card.x - remote.right(),
     };
-    assert_eq!(gap, GAP, "{what}: {placed:?}");
+    assert!((gap - GAP).abs() < 0.01, "{what}: {placed:?}");
     for frame in [card, remote] {
+        let (least, most) = (EDGE_GAP - ROUNDING, area.width - EDGE_GAP + ROUNDING);
         assert!(
-            frame.x >= EDGE_GAP && frame.y >= EDGE_GAP && frame.right() <= area.width - EDGE_GAP,
+            frame.x >= least && frame.y >= EDGE_GAP && frame.right() <= most,
             "{what}: {placed:?}"
         );
         let floor = area.floor(frame.x, frame.width);
-        assert!(frame.bottom() <= floor - EDGE_GAP, "{what}: {placed:?}");
+        let clear = floor - EDGE_GAP + ROUNDING;
+        assert!(frame.bottom() <= clear, "{what}: {placed:?}");
     }
     let shape = card.width / aspect;
     assert!((card.height - shape).abs() <= 0.5, "{what}: {placed:?}");
@@ -229,14 +231,31 @@ fn the_card_is_at_one_place_whichever_side_it_comes_on() {
         height: 150.,
         ..AREA
     };
-    for area in [AREA, WIDE, NARROW, narrower, low] {
-        for aspect in [PHONE, SIDEWAYS] {
-            for step in 0..=(area.width as i32 / 5) {
-                let at = Point {
-                    x: step as f32 * 5.,
-                    y: 100.,
-                };
-                let card = laid_out(Some(Left::At(at)), aspect, area);
+    let long_draft = Area {
+        height: 700.,
+        composer: Some(Composer {
+            left: 300.,
+            right: 1130.,
+            top: 400.,
+        }),
+        ..WIDE
+    };
+    // A screen with more than one pixel to a point has places between two whole ones.
+    let between = |area: Area, part: f32| Area {
+        width: area.width + part,
+        height: area.height + part,
+        composer: area.composer.map(|composer| Composer {
+            left: composer.left + part,
+            right: composer.right - part,
+            top: composer.top + part,
+        }),
+    };
+    let areas = [AREA, WIDE, NARROW, narrower, low, long_draft];
+    for area in areas.map(|area| [0., 0.2, 0.5, 0.6, 0.8].map(|part| between(area, part))) {
+        for (area, aspect) in area.into_iter().flat_map(|area| [(area, 0.46), (area, 2.)]) {
+            for (step, y) in (0..=(area.width as i32 / 7)).flat_map(|x| [(x, 100.), (x, 900.)]) {
+                let x = step as f32 * 7.;
+                let card = laid_out(Some(Left::At(Point { x, y })), aspect, area);
                 let both = Both::new(card, aspect, area, remote(area));
                 for side in [Side::Left, Side::Right] {
                     let placed = both.on(side);

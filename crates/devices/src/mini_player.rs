@@ -727,7 +727,7 @@ fn min_width(aspect: f32) -> f32 {
 
 /// A width near `wanted`, at least `min` unless `room` is smaller, and the
 /// size it gives the picture.
-pub(crate) fn fit_width(wanted: f32, aspect: f32, room: Size, min: f32) -> Size {
+fn fit_width(wanted: f32, aspect: f32, room: Size, min: f32) -> Size {
     let width = wanted
         .max(min)
         .min(room.width.max(1.))
