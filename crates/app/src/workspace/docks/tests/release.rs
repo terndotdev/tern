@@ -5,6 +5,7 @@
 use tern_devices::mini_player::Source;
 
 use super::*;
+use crate::state::DevicesChange;
 use crate::workspace::test_support::{device, devices, tell_devices};
 
 fn run(test: &str) {
@@ -193,7 +194,9 @@ fn floating_in_scratch(cx: &mut TestAppContext) {
     let (workspace, cx) = open_edges(cx);
     tell_devices(&workspace, devices(&[("a", "phone")], &[]), cx);
     let phone = Source::Device(device("phone"));
-    workspace.update(cx, |this, cx| this.float(phone, cx));
+    workspace.update(cx, |this, cx| {
+        this.change_devices(DevicesChange::Float(phone), cx)
+    });
     draw(cx);
     for edge in [PANEL, SIDEBAR] {
         drag_and_let_go(&edge, |cx| middle("mini-player", cx), cx);

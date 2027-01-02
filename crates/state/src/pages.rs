@@ -281,6 +281,7 @@ impl State {
         if lock.is_some() && self.lock_reason().is_none() {
             self.leave_page(out);
             self.window.pages_mut().usage = None;
+            self.close_screen_window();
         }
         self.window.pages_mut().lock = lock;
     }

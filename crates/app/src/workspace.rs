@@ -55,9 +55,9 @@ use crate::l10n::{self, t};
 use crate::prefs;
 use crate::settings_page::{SettingsEvent, SettingsPage};
 use crate::state::{
-    self, AnswerAsk, Ask, EditAsk, Failure, Input, Launch, Layer, Link, ListingKind, OpeningFile,
-    PageChange, Pane, PanelChange, Picker, PlaceId, ProjectMoved, Reply, SaveChange, SendAsk,
-    ServerId, ServerStatus, SidebarChange, SidebarPrefs, State, SubagentChange, TalkAsk,
+    self, AnswerAsk, Ask, DevicesChange, EditAsk, Failure, Input, Launch, Layer, Link, ListingKind,
+    OpeningFile, PageChange, Pane, PanelChange, Picker, PlaceId, ProjectMoved, Reply, SaveChange,
+    SendAsk, ServerId, ServerStatus, SidebarChange, SidebarPrefs, State, SubagentChange, TalkAsk,
     TalkChange, TalkFailure, Target,
 };
 use crate::thread_view::{
@@ -217,8 +217,6 @@ pub struct Workspace {
     app_menu: Option<app_menu::Open>,
     /// Which pane the window's selected text is in.
     text_panes: std::rc::Rc<TextPanes>,
-    /// The screens the threads float over the conversation.
-    floating: mini_player::Floating,
     /// Desktop delivery can finish after the shell update drew the sidebar. The other tells
     /// the state what the user muted.
     _unseen_changes: [Subscription; 2],
@@ -287,6 +285,8 @@ impl Workspace {
             let panels = own_panel::prefs_of(&prefs::get(cx));
             this.change_panels(PanelChange::Prefs(panels), cx);
             this.change_saves(SaveChange::AutoSave(prefs::auto_save(cx)), cx);
+            let auto_float = DevicesChange::AutoFloat(prefs::get(cx).auto_float);
+            this.change_devices(auto_float, cx);
             this.follow_sidebar_prefs(cx);
             this.relocalize(window, cx);
             tern_connections_view::front::front_settings_changed(cx);
@@ -398,6 +398,7 @@ impl Workspace {
             accounts: accounts::prefs_now(cx),
             muted: mutes::all(cx),
             sidebar: sidebar::prefs_now(cx),
+            auto_float: prefs::get(cx).auto_float,
         };
         let door = Door::new(window, cx);
         let state = State::new(launch, cx.background_executor().now());
@@ -463,7 +464,6 @@ impl Workspace {
             ]),
             app_menu: None,
             text_panes: Default::default(),
-            floating: Default::default(),
             _unseen_changes: [unseen_changes, mute_changes],
         };
         for endpoint in saved.endpoints {
@@ -885,7 +885,6 @@ impl Workspace {
     fn leave_server(&mut self, cx: &mut Context<Self>) {
         self.select(None, cx);
         self.take(Input::ServerLeft, cx);
-        self.close_panels(cx);
     }
 
     /// Shows what the active server sent.
@@ -1321,7 +1320,7 @@ impl Render for Workspace {
             (thread_view.render_viewer(), thread_view.render_menu())
         });
         // A separate window opens on the main window's display.
-        self.floating.display = window.display(cx).map(|display| display.id());
+        self.stage.devices.floating.display = window.display(cx).map(|display| display.id());
         let conversation = (show_workspace && conversation_visible).then(|| {
             let main = self.render_main(cx).into_any_element();
             let conversation = self.with_player(main, cx);

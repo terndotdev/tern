@@ -175,9 +175,7 @@ fn closed_in_scratch(cx: &mut TestAppContext) {
         tell_devices(&workspace, on(), cx);
         workspace.update(cx, |this, cx| {
             if by_user {
-                let id = ThreadId(id.as_str().into());
-                this.user_opens(id.as_str(), "phone", cx);
-                this.user_picked(&id, &device("phone"), cx);
+                this.user_opens(&id, "phone", cx);
             }
             this.close_panel_tab(&device("phone").tab(), cx);
         });

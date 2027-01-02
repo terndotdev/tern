@@ -56,6 +56,7 @@ pub fn effect(effect: &Effect) -> Option<&'static str> {
         Effect::HeldBack(..) => "heldBack",
         Effect::WorkflowActFailed { .. } => "workflowActFailed",
         Effect::FormAnswered { .. } => "formAnswered",
+        Effect::DeviceListShown => "deviceListShown",
         Effect::Refocus(..) => "refocus",
         Effect::Git(..) => "git",
         Effect::Save(..) => "save",

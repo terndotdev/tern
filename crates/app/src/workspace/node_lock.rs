@@ -84,8 +84,6 @@ impl Workspace {
             self.take(Input::ThreadPanel { open: false }, cx);
         }
         self.end_player_drag(cx);
-        self.floating.screens.close_window();
-        self.follow_screens(cx);
         self.take(Input::Files(FileChange::NoticeGone), cx);
         // The start screen says it.
         let notice = front::no_node_notice(cx);

@@ -122,7 +122,7 @@ impl Panels {
     }
 
     /// Has a place for the views of each panel of `open`, and drops those of the others and
-    /// of the files, trees and browser tabs that are not there.
+    /// of the files, trees, browser tabs and lists of devices that are not there.
     pub(in crate::workspace) fn keep(&mut self, open: &[OpenPanel]) {
         self.views
             .retain(|slot, _| open.iter().any(|panel| panel.slot == *slot));
@@ -131,12 +131,14 @@ impl Panels {
             files,
             trees,
             browsers,
+            device_list,
         } in open
         {
             let views = self.views_mut(*slot);
             views.files.retain(|file, _| files.contains(file));
             views.trees.retain(|tree| trees.contains(&tree.id));
             views.previews.retain(|(tab, ..)| browsers.contains(tab));
+            views.devices.take_if(|_| !device_list);
         }
     }
 }

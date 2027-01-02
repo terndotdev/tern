@@ -392,6 +392,7 @@ impl Window {
                 | Effect::LookFor(..)
                 | Effect::TitleKept
                 | Effect::ServerGone
+                | Effect::DeviceListShown
                 | Effect::TitleFailed(_)
                 | Effect::Accounts(_)
                 | Effect::HeldBack(_)

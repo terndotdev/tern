@@ -69,7 +69,7 @@ pub use browsers::{AgentRefusal, BrowserChange, BrowserPage, BrowserUse, OpenedB
 pub use claude_setup::{ClaudeSetupChange, ClaudeSetupRequest, HeldBack, ToSend, Unsent};
 pub use clock::Counts;
 pub use conversation::Conversation;
-pub use devices::{ClosedDevice, DevicesChange};
+pub use devices::{DevicesChange, DrawnDevice};
 pub use docker::{DockerId, ShownDocker};
 pub use drafts::{DraftPlace, EditAsk, QueueNotice};
 pub use failure::Failure;
@@ -90,7 +90,7 @@ pub use on_stream::StreamId;
 pub use open_files::{FileId, OpenFile, OpenFileChange, Placed, Trees};
 pub use openings::Made;
 pub use pages::{Layer, LayerId, ListingKind, PageChange};
-pub use panels::{DeviceChange, Panel, PanelCame, PanelChange, PanelPrefs, Slot, TabChange};
+pub use panels::{Panel, PanelCame, PanelChange, PanelPrefs, Slot, TabChange};
 pub use pictures::PictureId;
 pub use place::PlaceId;
 use place::{Draft, OnThread, Place};
@@ -117,7 +117,8 @@ use tern_core::outgoing::Outgoing;
 use tern_core::panel::close_key::Press;
 use tern_core::panel::owners::Owner;
 use tern_core::{Answer, Ticket, Unique, is_settled};
-use tern_devices::DeviceKey;
+use tern_devices::apart::ScreenWindow;
+use tern_devices::device_tabs::LIST;
 use tern_git::draft::Toolbar;
 use tern_l10n::Locale;
 use tern_notifications::mutes::Mutes;
@@ -465,8 +466,6 @@ pub enum Reply {
     SideChat(Result<(), NoSideChat>),
     /// The browser tab of [`BrowserChange::Open`] or [`BrowserChange::OpenForAgent`].
     Browser(OpenedBrowser),
-    /// What goes with the device of [`DevicesChange::Closes`].
-    DeviceClosed(ClosedDevice),
     /// What the composer of [`TalkChange::Turned`] holds now.
     Draft(tern_composer::drafts::Draft<File>),
     /// What goes into the composer of [`TalkChange::BringBack`], one after the other.
@@ -528,7 +527,12 @@ pub struct Open {
     /// The panels, each with a place for what its tabs show.
     pub panels: Vec<OpenPanel>,
     /// The devices of the thread on screen, each with something that draws it.
-    pub devices: Vec<DeviceKey>,
+    pub devices: Vec<DrawnDevice>,
+    /// The window of one of them or of the mirrored Mac app, which goes back to its place
+    /// where it closed for a while.
+    pub screen_window: Option<ScreenWindow>,
+    /// Whether something mirrors another Mac app's window. Only macOS can.
+    pub mac_app: bool,
     /// What draws the containers of this computer.
     pub docker: Option<DockerId>,
     /// The pages over the conversation, the lowest first. The window has their views and
@@ -549,6 +553,8 @@ pub struct OpenPanel {
     pub trees: Vec<Unique>,
     /// The browser tabs, which keep their pages also while they are off screen.
     pub browsers: Vec<Unique>,
+    /// Whether it has the list to pick a device from.
+    pub device_list: bool,
 }
 
 /// Something the state asks, of a server but for the last.
@@ -749,6 +755,9 @@ pub enum Effect {
         form: Unique,
         answer: Box<FormAnswer>,
     },
+    /// The list to pick a device from shows in the panel on screen, as the user or an agent
+    /// asked. The server lists its devices again, as upstream does each time the tab shows.
+    DeviceListShown,
     /// The keys go there, as what the user asked of a terminal is done.
     Refocus(Refocus),
     Git(GitEffect),
@@ -843,6 +852,8 @@ pub struct Wakes {
     choice: Option<Instant>,
     /// As the messages are searched for what the user typed.
     search: Option<Instant>,
+    /// As a device that closed is waited for no longer.
+    device: Option<Instant>,
 }
 
 impl Wakes {
@@ -862,6 +873,7 @@ impl Wakes {
             limit_notice,
             choice,
             search,
+            device,
         } = self;
         let others = [
             news,
@@ -877,6 +889,7 @@ impl Wakes {
             limit_notice,
             choice,
             search,
+            device,
         ];
         others.into_iter().flatten().fold(clock, Instant::min)
     }
@@ -962,6 +975,7 @@ impl State {
         self.follow_draft(out);
         self.follow_archive(out);
         self.follow_shown_workflows();
+        self.follow_mac_app();
         // By the tabs that all the others leave.
         self.follow_beside(out);
         self.offer_returned(out);
@@ -1191,6 +1205,7 @@ impl State {
                 let opens = self.window.panel_at_launch().is_some();
                 let opens = opens && self.panel().tabs().is_shown();
                 self.on_screen = OnScreen::new();
+                self.devices_moved();
                 if opens {
                     self.open_empty_panel();
                 }
@@ -1245,6 +1260,9 @@ impl State {
                     if out.changed && of_projects {
                         self.read_library_of(&key, &mut out);
                     }
+                }
+                if out.changed {
+                    self.drop_cards_of_gone_threads(&key);
                 }
                 self.claude_runs_changed(id, now, time, &mut out);
                 self.look_for_started(&key, &mut out);
@@ -1388,7 +1406,7 @@ impl State {
             Input::Subagents(change) => return self.change_subagents(change),
             Input::SideChats(change) => return self.change_side_chats(change, now),
             Input::Talk(change) => return self.change_talk(change, now),
-            Input::Devices(change) => return self.change_devices(change),
+            Input::Devices(change) => return self.change_devices(change, now),
             Input::BrowsersFollowed(server) => self.browsers_followed(server),
             Input::CloseTabPress(press) => self.window.press_close_tab(press),
             Input::Git(change) => return self.change_git(change, now),
@@ -1431,6 +1449,7 @@ impl State {
                 self.end_late_writes(now);
                 self.end_late_side_chat(now, &mut out);
                 self.ask_messages(now, &mut out);
+                self.end_device_waits(now);
                 self.on_screen.talks_mut().end_limits(now, time);
                 self.on_screen.talks_mut().end_choices(now, &mut out);
                 let servers: Vec<ServerId> = self.open().connected;
@@ -1795,9 +1814,12 @@ impl State {
                     files: panel.files().ids().collect(),
                     trees: panel.files_tabs().iter().map(|tab| tab.id()).collect(),
                     browsers: panel.browsers().ids().collect(),
+                    device_list: panel.tabs().contains(&LIST),
                 })
                 .collect(),
-            devices: self.on_screen.devices().to_vec(),
+            devices: self.drawn_devices(),
+            screen_window: self.screen_window(),
+            mac_app: self.mirrors_mac_app(),
             docker: self.on_screen.docker(),
             layers: self.layers().collect(),
             workflows: self.workflows_page(),
@@ -1859,6 +1881,7 @@ impl State {
             limit_notice: self.on_screen.talks().limit_changes(),
             choice: self.on_screen.talks().choice_ends(),
             search: self.on_screen.sidebar().asks_at(),
+            device: self.window.screens().waits_until(),
         }
     }
 

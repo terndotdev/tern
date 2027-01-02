@@ -5,7 +5,6 @@
 
 Workspace.app_menu
 Workspace.text_panes
-Workspace.floating
 Workspace._unseen_changes
 
 

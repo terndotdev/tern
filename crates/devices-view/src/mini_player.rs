@@ -12,14 +12,13 @@
 //! [`Host`]: what the player reads of it and what it asks of it.
 
 use std::cell::Cell;
-use std::hash::Hash;
 use std::rc::Rc;
 
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_devices::DeviceKey;
-use tern_devices::apart::{Screens, WindowId};
+use tern_devices::apart::{ScreenWindow, WindowId};
 use tern_devices::mini_player::{self, Card, Edge, Left, Player, Source};
 use tern_ui::look::{self, Lucide};
 use tern_ui::resize::DragUntilRelease as _;
@@ -56,25 +55,26 @@ pub const RELEASE_DELAY: std::time::Duration = std::time::Duration::from_millis(
 
 /// What the workspace gives the player and what the player asks of it.
 ///
-/// What shows on the cards and in the window, and what draws them, is in [`Floating`], which
-/// the host holds. The rest is the host's: which thread and screens are on screen, what the
-/// panel shows, where the composer is, and what putting a player back in the panel or away
-/// means for its tabs.
+/// What draws it is in [`Floating`], which the host holds. The rest is the host's: which
+/// thread is on screen, what shows on its card and in the window, what the panel shows, where
+/// the composer is, and what putting a player back in the panel or away means for its tabs.
 pub trait Host: Sized + 'static {
     /// Names a thread, among every server's.
-    type Thread: Clone + Eq + Hash + 'static;
-    /// Names a server.
-    type Server: Eq + Hash + 'static;
+    type Thread: Clone + Eq + 'static;
 
     /// The app's id on Linux, which a separate window carries.
     #[cfg(target_os = "linux")]
     const LINUX_APP_ID: &'static str;
 
-    fn floating(&self) -> &Floating<Self::Thread, Self::Server>;
-    fn floating_mut(&mut self) -> &mut Floating<Self::Thread, Self::Server>;
+    fn floating(&self) -> &Floating<Self::Thread>;
+    fn floating_mut(&mut self) -> &mut Floating<Self::Thread>;
 
     /// The thread on screen.
     fn thread_key(&self) -> Option<Self::Thread>;
+    /// The player of that thread, if it has one.
+    fn card(&self) -> Option<&Player>;
+    /// Whether `source` shows in a window of its own.
+    fn in_window(&self, source: &Source) -> bool;
     /// What draws each device the thread on screen shows.
     fn devices(&self) -> Vec<(DeviceKey, Entity<DevicePanel>)>;
     /// The Mac app tab, while it is open.
@@ -96,20 +96,12 @@ pub trait Host: Sized + 'static {
     fn toggle_window(&mut self, source: Source, cx: &mut Context<Self>);
     /// The user closed the separate window `closed` itself, or it could not open.
     fn window_closed(&mut self, closed: WindowId, cx: &mut Context<Self>);
+    /// The user dragged the player of `thread` to there.
+    fn player_dragged(&mut self, thread: Self::Thread, left: Left, cx: &mut Context<Self>);
 
     /// Where a window that was at `place` opens again, as the display it was
     /// on may be gone since.
     fn place_again(place: WindowPlace, cx: &App) -> WindowPlace;
-
-    /// The player of the thread on screen, if it has one.
-    fn card(&self) -> Option<&Player> {
-        self.floating().screens.cards.get(&self.thread_key()?)
-    }
-
-    /// Whether `source` shows in a window of its own.
-    fn in_window(&self, source: &Source) -> bool {
-        self.floating().screens.in_window(source)
-    }
 
     /// What draws `source`, while the thread has it.
     fn screen_of(&self, source: &Source) -> Option<Screen> {
@@ -126,19 +118,10 @@ pub trait Host: Sized + 'static {
         }
     }
 
-    /// Has the separate window be as [`Floating::screens`] says: opens it or closes it, and
-    /// keeps the place of one that is to open again. A drag on a player that is gone ends.
-    fn follow_screens(&mut self, cx: &mut Context<Self>) {
-        self.keep_window(cx);
-        self.sync_window_label(cx);
-        self.end_drag_of_gone(cx);
-        cx.notify();
-    }
-
-    fn keep_window(&mut self, cx: &mut Context<Self>) {
+    /// Has the separate window be as `wanted` says: opens it or closes it, and keeps the place
+    /// of one that is to open again.
+    fn keep_window(&mut self, wanted: Option<&ScreenWindow>, cx: &mut Context<Self>) {
         let floating = self.floating_mut();
-        let wanted = floating.screens.window().cloned();
-        let wanted = wanted.as_ref();
         let same = |id: WindowId| wanted.filter(|wanted| wanted.id == id);
         let closes = |open: &SeparateWindow| same(open.id).is_none_or(|same| !same.is_open);
         if let Some(open) = floating.window.take_if(|open| closes(open)) {
@@ -284,9 +267,7 @@ pub trait Host: Sized + 'static {
         if let Some(gesture) = self.floating_mut().gesture.take()
             && let Some(left) = gesture.left
         {
-            let cards = &mut self.floating_mut().screens.cards;
-            cards.place(&gesture.thread, left);
-            cx.notify();
+            self.player_dragged(gesture.thread, left, cx);
         }
     }
 
@@ -331,8 +312,7 @@ pub trait Host: Sized + 'static {
             left = settled.map(Left::Resized).or(left);
         }
         if let Some(left) = left {
-            let cards = &mut self.floating_mut().screens.cards;
-            cards.place(&gesture.thread, left);
+            self.player_dragged(gesture.thread, left, cx);
         }
     }
 
@@ -374,10 +354,9 @@ pub trait Host: Sized + 'static {
     }
 }
 
-/// What shows on the cards of the threads and in the separate window, and what draws it.
-/// `T` names a thread, and `S` a server.
-pub struct Floating<T, S> {
-    pub screens: Screens<T, S>,
+/// What draws the player of the thread on screen and the separate window, and a drag on the
+/// player. `T` names a thread.
+pub struct Floating<T> {
     /// What draws the player's screen, its own view so that the screen's
     /// frames redraw it alone.
     view: Option<Entity<ScreenView>>,
@@ -395,10 +374,9 @@ pub struct Floating<T, S> {
     pub display: Option<DisplayId>,
 }
 
-impl<T: Eq + Hash, S: Eq + Hash> Default for Floating<T, S> {
+impl<T> Default for Floating<T> {
     fn default() -> Self {
         Self {
-            screens: Screens::none(),
             view: None,
             area: Rc::default(),
             composer: Rc::default(),
@@ -410,7 +388,7 @@ impl<T: Eq + Hash, S: Eq + Hash> Default for Floating<T, S> {
     }
 }
 
-impl<T, S> Floating<T, S> {
+impl<T> Floating<T> {
     /// The separate window open now.
     pub fn window(&self) -> Option<AnyWindowHandle> {
         self.window.as_ref().map(|open| open.window)

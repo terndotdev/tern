@@ -19,7 +19,7 @@ use tern_protocol::device::{BootingDevice, DevicePlatform, DeviceServiceState};
 use tern_protocol::ids::ThreadId;
 
 use crate::prefs;
-use crate::state::{DevicesChange, Input};
+use crate::state::DevicesChange;
 use crate::workspace::events::Incoming;
 use crate::workspace::test_support::{
     self, SERVER, device, devices, open_window, tell_devices, thread,
@@ -32,17 +32,58 @@ mod stays;
 impl Workspace {
     /// The user opened `device` on `thread` from the list.
     fn user_opens(&mut self, thread: &str, name: &str, cx: &mut gpui_kit::Context<Self>) {
-        let opened = DevicesChange::Opened {
+        let opened = DevicesChange::Picked {
             thread: ThreadId(thread.into()),
             device: device(name),
+            opens: true,
         };
-        self.take(Input::Devices(opened), cx);
+        self.change_devices(opened, cx);
+    }
+
+    /// The user turned to `device`, which is open, in the list of `thread`.
+    fn user_picks(&mut self, thread: &str, name: &str, cx: &mut gpui_kit::Context<Self>) {
+        let picked = DevicesChange::Picked {
+            thread: ThreadId(thread.into()),
+            device: device(name),
+            opens: false,
+        };
+        self.change_devices(picked, cx);
+    }
+
+    /// Whether the user opened `name` on the thread on screen.
+    fn user_opened(&self, name: &str) -> bool {
+        let thread = self.state.selected().unwrap();
+        self.state.user_opened_device(thread, &device(name))
     }
 
     /// Closes the window of a screen, if there is one.
     fn close_screen_window(&mut self, cx: &mut gpui_kit::Context<Self>) {
-        if let Some(id) = self.floating.screens.window().map(|window| window.id) {
-            self.window_closed(id, cx);
+        if let Some(window) = self.state.open().screen_window {
+            self.change_devices(DevicesChange::WindowClosed(window.id), cx);
+        }
+    }
+
+    /// Whether `name` shows as the last of a device that may restart.
+    fn waits_for(&self, name: &str) -> bool {
+        let drawn = self.state.open().devices;
+        drawn
+            .iter()
+            .any(|drawn| drawn.waits && drawn.device == device(name))
+            && self.device_panel(&device(name)).is_some()
+    }
+
+    /// Closes `name` wherever the thread on screen has it, one place after another.
+    fn close_all_of(&mut self, name: &str, cx: &mut gpui_kit::Context<Self>) {
+        let source = Source::Device(device(name));
+        if self.panel().tabs().contains(&device(name).tab()) {
+            // It can float in its place.
+            self.close_panel_tab(&device(name).tab(), cx);
+        }
+        if self.floats_now(&source) {
+            self.close_player(&source, cx);
+        }
+        if self.in_window(&source) {
+            self.toggle_window(source, cx);
         }
     }
 }
@@ -68,14 +109,18 @@ struct Places {
 fn places(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Places {
     draw(cx);
     workspace.read_with(cx, |this, _| {
-        let card = this.card();
-        let window = this.floating.screens.window_device().cloned();
+        let card = this.state.card();
+        let window = this.state.open().screen_window;
+        let window = window.and_then(|window| match window.source {
+            Source::Device(device) => Some(device),
+            Source::MacApp => None,
+        });
         Places {
             card: card.and_then(|card| match &card.source {
                 Source::Device(device) => Some((device.clone(), card.position, card.width)),
                 Source::MacApp => None,
             }),
-            window: window.zip(this.floating.window()),
+            window: window.zip(this.stage.devices.floating.window()),
             tabs: this.panel().tabs().tabs().to_vec(),
             active: this.panel().tabs().active().cloned(),
         }
@@ -141,14 +186,12 @@ fn put(workspace: &Entity<Workspace>, id: &str, case: Case, cx: &mut VisualTestC
     cx.update(|window, cx| {
         workspace.update(cx, |this, cx| {
             if case.by_user {
-                let id = ThreadId(id.into());
-                this.user_opens(id.as_str(), "phone", cx);
-                this.user_picked(&id, &device("phone"), cx);
+                this.user_opens(id, "phone", cx);
             }
             let phone = Source::Device(device("phone"));
             match case.apart {
                 Apart::Card => {
-                    this.float(phone.clone(), cx);
+                    this.change_devices(DevicesChange::Float(phone.clone()), cx);
                     let at = Frame {
                         x: 40.,
                         y: 50.,
@@ -156,10 +199,8 @@ fn put(workspace: &Entity<Workspace>, id: &str, case: Case, cx: &mut VisualTestC
                         height: 400.,
                     };
                     let thread = this.thread_key().unwrap();
-                    this.floating
-                        .screens
-                        .cards
-                        .place(&thread, Left::Resized(at));
+                    let left = Left::Resized(at);
+                    this.change_devices(DevicesChange::Dragged { thread, left }, cx);
                 }
                 Apart::Window => {
                     this.toggle_window(phone, cx);
@@ -238,11 +279,7 @@ fn restart_in_scratch(cx: &mut TestAppContext) {
         let before = put(&workspace, &id, case, cx);
         let waits = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
             draw(cx);
-            workspace.read_with(cx, |this, _| {
-                let thread = this.thread_key().unwrap();
-                this.floating.screens.is_waiting(&thread, &device("phone"))
-                    && this.device_panel(&device("phone")).is_some()
-            })
+            workspace.read_with(cx, |this, _| this.waits_for("phone"))
         };
         let bounds = |places: &Places, cx: &mut VisualTestContext| {
             let window = places.window.as_ref().map(|(_, window)| *window);
@@ -338,18 +375,7 @@ fn closed_in_scratch(cx: &mut TestAppContext) {
             let id = format!("{n}-{closed_first}");
             put(&workspace, &id, case, cx);
             let close = |workspace: &Entity<Workspace>, cx: &mut VisualTestContext| {
-                workspace.update(cx, |this, cx| {
-                    let phone = Source::Device(device("phone"));
-                    if this.floats_now(&phone) {
-                        this.close_player(&phone, cx);
-                    }
-                    if this.in_window(&phone) {
-                        this.toggle_window(phone, cx);
-                    }
-                    if this.panel().tabs().contains(&device("phone").tab()) {
-                        this.let_go(&device("phone").tab(), cx);
-                    }
-                });
+                workspace.update(cx, |this, cx| this.close_all_of("phone", cx));
             };
             if closed_first {
                 close(&workspace, cx);
@@ -403,13 +429,17 @@ fn user_moves_in_scratch(cx: &mut TestAppContext) {
 
     // Floated, it leaves the panel to the tablet, and the tablet floated takes
     // the card from it.
-    workspace.update(cx, |this, cx| this.float(phone.clone(), cx));
+    workspace.update(cx, |this, cx| {
+        this.change_devices(DevicesChange::Float(phone.clone()), cx)
+    });
     let floated = places(&workspace, cx);
     assert_eq!(floated.card.unwrap().0, device("phone"));
     assert_eq!(floated.active, Some(device("tablet").tab()));
     assert_eq!(floated.tabs, tabs_of(&["tablet"]));
     let tablet = Source::Device(device("tablet"));
-    workspace.update(cx, |this, cx| this.float(tablet, cx));
+    workspace.update(cx, |this, cx| {
+        this.change_devices(DevicesChange::Float(tablet), cx)
+    });
     let swapped = places(&workspace, cx);
     assert_eq!(swapped.card.unwrap().0, device("tablet"));
     assert_eq!(swapped.active, Some(device("phone").tab()));
@@ -423,15 +453,14 @@ fn user_moves_in_scratch(cx: &mut TestAppContext) {
     assert_eq!(closed.tabs, []);
 
     // One the user turns off in the list goes at once.
-    workspace.update(cx, |this, cx| this.forget_stopped(&device("tablet"), cx));
+    workspace.update(cx, |this, cx| {
+        this.change_devices(DevicesChange::Stopped(device("tablet")), cx)
+    });
     tell_devices(&workspace, devices(&[("moves", "phone")], &["tablet"]), cx);
     assert_eq!(places(&workspace, cx).card, None);
 
     // One picked in the list shows in the panel, whatever it was before.
-    let moves = ThreadId("moves".into());
-    workspace.update(cx, |this, cx| {
-        this.user_picked(&moves, &device("phone"), cx)
-    });
+    workspace.update(cx, |this, cx| this.user_picks("moves", "phone", cx));
     let picked = places(&workspace, cx);
     assert_eq!(picked.tabs, tabs_of(&["phone"]));
     assert_eq!(picked.active, Some(tab));
@@ -463,7 +492,7 @@ fn add_in_scratch(cx: &mut TestAppContext) {
         });
     };
     let closes = |workspace: &Entity<Workspace>, id: &str, cx: &mut VisualTestContext| {
-        workspace.read_with(cx, |this, _| this.user_opened(&device(id)))
+        workspace.read_with(cx, |this, _| this.user_opened(id))
     };
     select(&workspace, "a", cx);
     tell_devices(&workspace, devices(&[], &["phone", "tablet"]), cx);
@@ -593,7 +622,7 @@ fn put_away_in_scratch(cx: &mut TestAppContext) {
             workspace.update(cx, |this, cx| this.toggle_right_panel(window, cx))
         });
     };
-    workspace.update(cx, |this, cx| this.show_devices(cx));
+    workspace.update(cx, |this, cx| this.change_devices(DevicesChange::Show, cx));
     let in_panel = places(&workspace, cx);
     assert_eq!(in_panel.card, None);
     assert_eq!(in_panel.active, Some(device("phone").tab()));
@@ -677,7 +706,7 @@ fn closed_beside_window_in_scratch(cx: &mut TestAppContext) {
             let id = format!("{n}-{list}");
             put(&workspace, &id, case, cx);
             // The panel comes back with the device's tab, beside the window.
-            workspace.update(cx, |this, cx| this.show_devices(cx));
+            workspace.update(cx, |this, cx| this.change_devices(DevicesChange::Show, cx));
             let phone = device("phone").tab();
             assert!(places(&workspace, cx).tabs.contains(&phone), "{case:?}");
             for state in [devices(&[], &["phone"]), starting(&id, "phone")] {
@@ -757,7 +786,7 @@ fn power_off_in_scratch(cx: &mut TestAppContext) {
                     if by_user {
                         this.user_opens("a", "tablet", cx);
                     }
-                    this.user_picked(&a, &device("phone"), cx);
+                    this.user_picks("a", "phone", cx);
                 });
                 assert_eq!(places(&workspace, cx).active, Some(device("phone").tab()));
                 if off_screen {
@@ -770,13 +799,14 @@ fn power_off_in_scratch(cx: &mut TestAppContext) {
                     state(cx);
                 }
                 workspace.update(cx, |this, cx| {
-                    this.powered_off(&thread, &device("phone"), cx);
+                    let (thread, device) = (thread.clone(), device("phone"));
+                    this.change_devices(DevicesChange::TurnedOff { thread, device }, cx);
                 });
                 if !state_first {
                     state(cx);
                 }
                 select(&workspace, "a", cx);
-                let opened = workspace.read_with(cx, |this, _| this.user_opened(&device("tablet")));
+                let opened = workspace.read_with(cx, |this, _| this.user_opened("tablet"));
                 assert_eq!(opened, by_user);
                 let after = places(&workspace, cx);
                 // One the agent opens after that shows.
@@ -812,7 +842,6 @@ fn only_power_off_in_scratch(cx: &mut TestAppContext) {
         tell_devices(&workspace, devices(&[("a", "phone")], &[]), cx);
         workspace.update(cx, |this, cx| {
             this.user_opens("a", "phone", cx);
-            this.user_picked(&a, &device("phone"), cx);
         });
         let off = devices(&[], &["phone"]);
         if state_first {
@@ -820,7 +849,8 @@ fn only_power_off_in_scratch(cx: &mut TestAppContext) {
             assert_eq!(places(&workspace, cx).tabs, [LIST]);
         }
         workspace.update(cx, |this, cx| {
-            this.powered_off(&thread, &device("phone"), cx)
+            let (thread, device) = (thread.clone(), device("phone"));
+            this.change_devices(DevicesChange::TurnedOff { thread, device }, cx);
         });
         tell_devices(&workspace, off, cx);
         assert_eq!(places(&workspace, cx).tabs, [], "{state_first}");
@@ -851,7 +881,6 @@ fn other_id_in_scratch(cx: &mut TestAppContext) {
         ("b", true, true),
     ] {
         let case = format!("by the user {by_user}, off screen {off_screen}");
-        let id = ThreadId(thread.into());
         select(&workspace, thread, cx);
         tell_devices(&workspace, devices(&[], &["Pixel"]), cx);
         cx.executor().advance_clock(RESTART_WAIT);
@@ -860,9 +889,8 @@ fn other_id_in_scratch(cx: &mut TestAppContext) {
             let emulator = device("emulator-5554");
             if by_user {
                 this.user_opens(thread, "emulator-5554", cx);
-                this.user_picked(&id, &emulator, cx);
             } else {
-                this.show_device(&emulator, cx);
+                this.change_devices(DevicesChange::ToPanel(Source::Device(emulator)), cx);
             }
         });
         tell_devices(&workspace, running(thread, "emulator-5554"), cx);
@@ -877,12 +905,8 @@ fn other_id_in_scratch(cx: &mut TestAppContext) {
         assert_eq!(back.card, None, "{case}");
         assert_eq!(back.active, Some(device("emulator-5556").tab()), "{case}");
         workspace.update(cx, |this, cx| {
-            assert_eq!(
-                this.user_opened(&device("emulator-5556")),
-                by_user,
-                "{case}"
-            );
-            this.let_go(&device("emulator-5556").tab(), cx);
+            assert_eq!(this.user_opened("emulator-5556"), by_user, "{case}");
+            this.close_all_of("emulator-5556", cx);
         });
     }
 }
@@ -923,7 +947,7 @@ fn drawn_in_scratch(cx: &mut TestAppContext) {
     tell_devices(&workspace, devices(&both, &[]), cx);
     // The tablet waits in the panel that is put away.
     assert_eq!(drawn(&workspace, cx), ["phone"]);
-    workspace.update(cx, |this, cx| this.show_devices(cx));
+    workspace.update(cx, |this, cx| this.change_devices(DevicesChange::Show, cx));
     assert_eq!(drawn(&workspace, cx), ["phone", "tablet"]);
     workspace.update(cx, |this, cx| this.open_changes(None, cx));
     assert_eq!(drawn(&workspace, cx), ["phone"]);

@@ -8,6 +8,7 @@ use tern_devices::mini_player::Source;
 use tern_protocol::ids::ThreadId;
 
 use crate::keymap::{self, primary_key};
+use crate::state::DevicesChange;
 use crate::workspace::Workspace;
 use crate::workspace::test_support::{self, FOLDER, device, devices, open_window, tell_devices};
 
@@ -182,7 +183,7 @@ fn device_floats_in_scratch(cx: &mut TestAppContext) {
     // The agent's device shows in the panel, where the user put it.
     let phone = devices(&[("a", "phone")], &[]);
     tell_devices(&workspace, phone, cx);
-    workspace.update(cx, |this, cx| this.show_devices(cx));
+    workspace.update(cx, |this, cx| this.change_devices(DevicesChange::Show, cx));
     draw(cx);
     let tab = device("phone").tab();
     assert_eq!(tabs(&workspace, cx), [file("one.rs"), tab]);
@@ -191,10 +192,7 @@ fn device_floats_in_scratch(cx: &mut TestAppContext) {
     press(cx);
     assert_eq!(tabs(&workspace, cx), [file("one.rs")]);
     let floats = workspace.read_with(cx, |this, _| {
-        this.floating
-            .screens
-            .cards
-            .floats_anywhere(&Source::Device(device("phone")))
+        this.state.floats(&Source::Device(device("phone")))
     });
     assert!(floats);
 }

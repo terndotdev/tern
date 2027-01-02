@@ -100,6 +100,8 @@ impl Desk {
             },
             muted: Mutes::default(),
             sidebar: SidebarPrefs::default(),
+            // A page shows no devices.
+            auto_float: false,
         };
         let now = began + clock.now;
         let mut state = State::new(launch, now);

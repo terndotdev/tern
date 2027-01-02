@@ -81,6 +81,7 @@ fn effects(out: Out) -> Vec<String> {
     let effects = out.effects.into_iter().map(|effect| match effect {
         Effect::TitleKept => "title kept".into(),
         Effect::ServerGone => "server gone".into(),
+        Effect::DeviceListShown => "device list shown".into(),
         Effect::TitleFailed(reason) => reason.unwrap_or_else(|| "title failed".into()),
         Effect::Tell(_)
         | Effect::NoProjectRefused(_)
