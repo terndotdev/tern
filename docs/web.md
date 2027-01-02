@@ -32,6 +32,12 @@ made larger in the browser moves these limits with it. The button at the top lef
 opens the application menu, as on Linux and Windows, since a browser has no menu
 bar for tern.
 
+The thread list is the desktop's, by the same rules and with the same words: the threads at
+work on top, the pinned ones, the groups of the projects, and the snoozed and the settled
+ones under them. Search finds threads by their titles and their messages. Which groups are
+folded is kept in the browser. Opening a thread marks it as seen on the server, if the
+session may operate.
+
 A thread opens with a recent snapshot and follows live updates. **Load earlier
 messages** fetches a page while keeping the current reading position. Expand a
 tool row to see its output. The reply composer queues follow-ups during a run.
@@ -42,11 +48,13 @@ server’s asset route.
 The client uses the browser's language and color scheme.
 
 - **Colors** are the desktop's, by the desktop's names ([Styles](#styles)). Nothing
-  else names a color. The themes' red, orange, green and blue are too faint for small words
-  in light, so a status has its color in its mark and its words in the color of
-  text.
+  else names a color. The words of a thread's status, those that say what went wrong and
+  the letters of a project's badge have the desktop's colors too, though in light most are
+  fainter than WCAG asks of small text. They have a `data-faint` attribute, by which the
+  tests in a browser leave out that one rule for them alone.
 - **Icons** are Lucide's, as on the desktop, from `lucide-react`. tern's own mark
-  is in `assets/icons/`.
+  is in `assets/icons/`, and those of the agents are the desktop's files in
+  `crates/providers-view/assets/providers/`.
 - **Controls** are in `web/src/controls/`, each once, with the sizes and states of
   [the UI rules](ui.md#look). Menus, dialogs, popovers, tooltips, tabs and toasts
   get their keyboard, focus and screen reader behavior from
@@ -123,8 +131,9 @@ A change that only moves styles around is compared with the client before it in 
 Every screen has an address that opens it again, also in an installed client, and
 Back and Forward go where the user was. `web/src/address.ts` reads and writes all
 of them and nothing else does. It only turns an address into a screen and back.
-Where the user is becomes the business of `tern-state` with
-[#1901](https://github.com/terndotdev/tern/issues/1901).
+Where the user is, `tern-state` says. `useSameThread` in `web/src/app.tsx` keeps the two at
+one thread: the state goes where the address leads, and the address follows where the state
+goes by itself.
 
 | Address | Screen | From |
 | --- | --- | --- |
@@ -275,10 +284,7 @@ browser client. To install from another device, use an HTTPS address in front
 of [the remote listener](server.md#the-remote-listener). Ways to reach it from
 outside the local network are compared in [Remote access](remote-access.md).
 
-Each build caches only its public, content-hashed scripts, styles and icons, but for
-those that `leftOut` in `web/sw.js` names by the start of their names. These load with the
-one page that needs them, such as a large module, and would hold up the first opening for
-all.
+Each build caches only its public, content-hashed scripts, styles, icons and module.
 The starting page always comes from the server, so the next online launch
 uses the new build after a server upgrade. If the server is unreachable,
 a previously opened app shows a retry screen. Pairing, live threads and
@@ -289,9 +295,8 @@ shell cache across tabs. The cache stays empty until you pair again.
 
 [#1894](https://github.com/terndotdev/tern/issues/1894) wants the web client to
 do what the desktop does by the same code. For that, `tern-state` and the crates
-under it build for `wasm32-unknown-unknown`. One page uses that build, which no
-release carries ([The boundary](#the-boundary)): `npm run build` leaves it out, and a
-package takes it only by [a switch](#in-a-package).
+under it build for `wasm32-unknown-unknown`, and the client runs on that build
+([The boundary](#the-boundary)).
 `tern-listings`, the rules of the Pull Requests and Issues pages, builds for it
 too, ahead of the pages that will use it
 ([#1905](https://github.com/terndotdev/tern/issues/1905)).
@@ -340,6 +345,8 @@ features of `jiff` and `uuid` that `tern-core` turns on.
 desktop's workspace does for its window. Every call hands in one thing that happened,
 with both clocks, and gives a `Turn`:
 
+- **The form that pairs, the connection, and which thread is on screen** with what the top
+  bar says of it, each where it changed.
 - **What changed in the list.** `State::sidebar` says which rows there are. A row that
   only moved goes by the number of its old place.
 - **The cards in sight that changed.** The page says which rows it shows, and
@@ -358,46 +365,48 @@ Everything crosses as JSON text, which a browser reads and writes natively.
 protocol. `tern-web` compiles without a browser too, where its tests run.
 
 React keeps the rows and the cards, gives each the same object while nothing in it
-changed, and draws those in sight. The words of the list are the desktop's, from
-`tern_sidebar::text`. A state that a panic broke gives way to another, and what showed
-stays meanwhile (`Desk` in `web/src/state/desk.ts`).
+changed, and draws those in sight.
 
-### Run it
+- **Which input an event of the server becomes** is `route` of `tern-state`, for the desktop
+  as well, so a new event is answered once.
+- **A page is on no computer of tern's.** `Launch::computer` is `None`, so no server counts as
+  on it, not even one at a loopback address, and there are no Claude accounts.
+- **Words** of the sidebar are in `tern_sidebar::text` ([Text](l10n.md)). What a row says
+  comes worded with the row, and the few words that stand by themselves as `Words`. What only
+  the web client says, such as how to install it, is in `web/src/status.ts`.
 
-`scripts/build-web-state` builds the module. It needs `wasm-bindgen` of the version in
-`Cargo.lock`, and makes a smaller one with Binaryen's `wasm-opt`.
+### When the module panics
 
-```sh
-rustup target add wasm32-unknown-unknown
-WASM_BINDGEN=<path> WASM_OPT=<path> scripts/build-web-state
-```
+A panic ends in a trap, and the state that broke takes nothing any more. `Desk` in
+`web/src/state/desk.ts` then makes another in the same module. It tells that one where the
+user was, what they searched for and which shelves are open, and follows the server anew. The
+page shows what it had until the threads are there, so nothing that was typed is lost and the
+user sees nothing of it. The browser's console has the panic.
 
-Then start a server and the client as in [Web client](../CONTRIBUTING.md#web-client),
-connect, and open `/state.html` there. It lists the threads of that server as the
-desktop's sidebar does with its default settings, folds and searches.
-`npx vite build --mode state` builds the same page into `web/dist-state`.
+Only when the next state breaks too, or within a minute, does the connection line say so,
+with a button that tries again. A search that broke the state is left out of the next one.
+What the module only cannot read, such as an item of a newer server, it skips, as the desktop
+does.
+
+### Build it
+
+`scripts/build-web-state` builds the module into `web/src/state/pkg`, which Git ignores. Vite
+takes it from there, so run it once before the client, and again after a change to `tern-web`
+or a crate under it.
+
+- It adds the `wasm32-unknown-unknown` target to Rust.
+- `scripts/fetch-web-tools.sh` gets `wasm-bindgen` and Binaryen's `wasm-opt` into the target
+  folder, in one version for Linux, macOS and Git Bash on Windows, checked by their SHA-256.
+  `WASM_BINDGEN` and `WASM_OPT` name others.
 
 ### In a package
 
-`TERN_WEB_STATE=1` has `scripts/bundle-web.sh` build the module first and put it into the
-client with its page, which `tern-server` then serves at `/state.html`. No release sets it
-until the client uses the module. A system that builds packages with it needs:
-
-- the `wasm32-unknown-unknown` target of Rust
-- `wasm-bindgen` of the version in `Cargo.lock`, on `PATH` or in `WASM_BINDGEN`
-- `wasm-opt` on `PATH` or in `WASM_OPT`. `scripts/fetch-binaryen.sh <folder>` gets the one
-  version all systems build with, for Linux, macOS and Git Bash on Windows.
-
-```sh
-scripts/fetch-binaryen.sh <new folder>
-TERN_WEB_STATE=1 WASM_BINDGEN=<path> WASM_OPT=<new folder>/bin/wasm-opt scripts/bundle-web.sh <new folder>
-```
-
-It adds 2 min 52 s to a build on a Mac with Apple silicon that had built none of it, almost
-all of it in Rust. [CI](ci.md#jobs) builds the client this way on Linux alone, which takes
-2 min 37 s there with the download of Binaryen.
-`TERN_WEB_STATE=1 node scripts/smoke-server.mjs … --check-web` checks that the packaged
-server serves the module, and that it compiles.
+`scripts/bundle-web.sh` builds the module and then the client with it, for the packages of
+every system. The module adds 2 min 52 s to a build on a Mac with Apple silicon that had built
+none of it, almost all of it in Rust. With `TERN_WEB_MODULE=built` it takes the module that is
+in `web/src/state/pkg`. [CI](ci.md#jobs) builds that once for all its jobs.
+`node scripts/smoke-server.mjs … --check-web` checks that the packaged server serves the
+module, and that it compiles.
 
 ### What the page may run
 
@@ -411,8 +420,7 @@ without it:
   elsewhere. Those need `'unsafe-eval'`, `'unsafe-inline'` or another source. A module can
   do nothing but what the page's own script hands it.
 
-So someone who can already run a script in the page gains no reach. The policy has it
-already while no release holds a module, so the two need not come together.
+So someone who can already run a script in the page gains no reach.
 
 ### Measuring
 
@@ -421,7 +429,7 @@ Behind it is a made-up server with 1,000 threads, each about 2 KB as a real one,
 messages of words in no order, which compress less well than sentences do. It plays a slow line
 (1.6 Mbit/s with 150 ms, what developer tools call slow 4G) where a step asks for it: `slow`
 with all compressed as `tern-server` does over plain HTTP, and `plain` with nothing
-compressed. With the module built ([Run it](#run-it)):
+compressed. With the module built ([Build it](#build-it)):
 
 ```sh
 cd web && npx vite build --mode state && node measure-state.ts
@@ -501,6 +509,7 @@ one. WebKit does not say what scripts hold. The page was never held up for more 
 | --- | --- | --- | --- |
 | The module, small before fast (`opt-level = "s"`), which the script builds | 1.97 MB | 765 KB | 570 KB |
 | The same later that day, with #1951 to #1979 | 2.01 MB | 789 KB | 581 KB |
+| With the web client on it (#1901) | 2.04 MB | 802 KB | 590 KB |
 | The same for the least size (`"z"`) | 1.68 MB | 657 KB | |
 | The module a day before, without the steps of #1567 from #1576 to #1583 | 1.58 MB | 598 KB | 446 KB |
 | The scripts of this page, for comparison | 306 KB | 97 KB | |
@@ -561,13 +570,13 @@ opens, searches and measures without an error.
 
 ### What the list does not have yet
 
-| What | Where the desktop has it |
-| --- | --- |
-| The user's grouping, order and card layout, which the desktop keeps in its preferences | the page has the defaults |
-| The branch a thread's folder is on, which shows with another layout than the default | a request of the state that the page names and does not make |
-| The dot of an unseen alert | `Input::Unseen`, which the page does not send, and `unseen` of the card's value |
-| The mark of a thread that weighs on the computer | the pressure of `tern-sidebar-view` |
-| All of a row's menu but pinning and settling | `menus::ThreadEntry` of `tern-sidebar` and what the app makes of each |
+| What | Where the desktop has it | Comes with |
+| --- | --- | --- |
+| The menu of a row, and picking several | `menus::ThreadEntry` of `tern-sidebar` and what the app makes of each. `tern-web` takes pinning and settling already | [#1902](https://github.com/terndotdev/tern/issues/1902) |
+| The user's grouping, order and card layout | the preferences. The page has the defaults | [#1902](https://github.com/terndotdev/tern/issues/1902) |
+| The dot of an alert that the user has not seen | `Input::Unseen`, which goes by what was notified | [#1906](https://github.com/terndotdev/tern/issues/1906) |
+| The branch a thread's folder is on, which shows with another layout than the default | `git`, which the state asks for and the page only names | the rest of [#1901](https://github.com/terndotdev/tern/issues/1901) |
+| The mark of a thread that weighs on the computer | `watch`, which the state asks for and the page only names | the rest of [#1901](https://github.com/terndotdev/tern/issues/1901) |
 
 ### The decision
 

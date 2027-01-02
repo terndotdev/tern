@@ -9,7 +9,7 @@ import {
 import { type CSSProperties, memo, useSyncExternalStore } from "react";
 import { type ListRange, Virtuoso } from "react-virtuoso";
 import { cx } from "../controls/classes";
-import { pickable } from "../controls/rows";
+import { Count, pickable } from "../controls/rows";
 import type { Card, Desk, Row, Words } from "./desk";
 import type { wire$Item as Item } from "./generated";
 import { AgentMark, ProjectBadge, ThreadStatus } from "./marks";
@@ -188,15 +188,6 @@ const shelfName = cx(
 const groupName = cx(
 	"flex min-h-[max(2rem,var(--spacing-row))] w-full items-center gap-2.5 px-[9px] text-start font-medium text-sidebar-foreground/90",
 );
-
-/** How many threads are under a name. */
-function Count({ children }: { children: number }) {
-	return (
-		<span className="ml-auto text-xs font-normal text-muted-foreground">
-			{children}
-		</span>
-	);
-}
 
 // The state hands a row on as the same object while nothing in it changed.
 const RowView = memo(function RowView({ row, ...shown }: Shown & { row: Row }) {

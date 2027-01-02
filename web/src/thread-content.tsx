@@ -3,7 +3,7 @@ import {
 	ChevronRight,
 	Globe,
 	ListChecks,
-	LoaderCircle,
+	Loader,
 	type LucideIcon,
 	Search,
 	SquarePen,
@@ -327,10 +327,7 @@ export const ConversationRow = memo(function ConversationRow({
 						)}
 					>
 						{item.status === "running" ? (
-							<LoaderCircle
-								size={16}
-								className="w-6 motion-safe:animate-spin"
-							/>
+							<Loader size={16} className="w-6 motion-safe:animate-spin" />
 						) : (
 							<Icon
 								size={16}

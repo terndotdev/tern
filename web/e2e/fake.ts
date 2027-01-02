@@ -43,6 +43,18 @@ const done = 39;
 type Snapshot = Extract<thread$ThreadStreamItem, { projection: unknown }>;
 type Item = Snapshot["projection"]["turnItems"][number];
 
+/** The agents of this server, by which a thread has the mark of its own. */
+const providers = [
+	{ instanceId: "codex", driver: "codex" },
+	{ instanceId: "claudeAgent", driver: "claudeAgent" },
+].map((agent) => ({
+	...agent,
+	enabled: true,
+	installed: true,
+	status: "ready",
+	models: [],
+}));
+
 export const code = "ABCD-EFGH";
 export const session = "tern.web.session";
 
@@ -50,6 +62,8 @@ export const session = "tern.web.session";
 export class FakeServer {
 	/** What the client told it to do. */
 	readonly commands: command$Command[] = [];
+	/** The threads it said that the user saw. */
+	readonly seen: string[] = [];
 	/** The tokens that were signed out. */
 	readonly ended: string[] = [];
 	private readonly sockets = new Set<WebSocketRoute>();
@@ -87,6 +101,7 @@ export class FakeServer {
 					});
 				}
 				case "/api/auth/websocket-ticket/rpc":
+					if (this.ended.length) return route.fulfill({ status: 401 });
 					return route.fulfill({ json: { ticket: "ticket" } });
 				case "/api/auth/session/revoke":
 					this.ended.push(request.headers().authorization);
@@ -140,6 +155,13 @@ export class FakeServer {
 		);
 	}
 
+	/** The next `times` that the page asks the desktop's rules for something end in a panic. */
+	async breakRules(times: number) {
+		await this.page.evaluate((times) => {
+			Object.assign(window, { breaks: times });
+		}, times);
+	}
+
 	comeBack() {
 		this.reachable = true;
 	}
@@ -163,7 +185,8 @@ export class FakeServer {
 		const send = (values: unknown[]) => {
 			const text = JSON.stringify({ _tag: "Chunk", requestId, values });
 			const asked = new URL(socket.url()).searchParams.get("compression");
-			if (this.compresses && asked === "gzip") {
+			const large = request.tag !== "subscribeServerConfig";
+			if (large && this.compresses && asked === "gzip") {
 				this.compressed++;
 				socket.send(gzipSync(text));
 			} else socket.send(text);
@@ -181,6 +204,9 @@ export class FakeServer {
 						},
 						{ kind: "synchronized" },
 					]);
+					break;
+				case "subscribeServerConfig":
+					send([{ type: "snapshot", config: { providers } }]);
 					break;
 				case "orchestration.subscribeThread":
 					this.tellThread = send;
@@ -213,7 +239,7 @@ export class FakeServer {
 				status: this.step === asks ? "waiting" : "completed",
 				pendingRuntimeRequest:
 					this.step === asks
-						? { kind: "file-change", createdAt: first.createdAt }
+						? { id: "asks", kind: "file-change", createdAt: first.createdAt }
 						: null,
 			} as shell$ThreadShell,
 			// An agent started this one, so its id has characters an address has to escape.
@@ -247,6 +273,10 @@ export class FakeServer {
 	}
 
 	private obey(command: command$Command) {
+		if (command.type === "thread.visit") {
+			this.seen.push(command.threadId);
+			return;
+		}
 		this.commands.push(command);
 		if (command.type === "runtime-request.respond") {
 			this.finish();
@@ -300,6 +330,25 @@ export const test = base.extend<{ server: FakeServer; refusals: string[] }>({
 						`${event.effectiveDirective}: ${event.sample || event.blockedURI}`,
 					);
 				});
+			});
+			// Has the module trap as `breakRules` says, as it does after a panic.
+			await page.addInitScript(() => {
+				const state = window as unknown as { breaks?: number };
+				const load = WebAssembly.instantiateStreaming;
+				WebAssembly.instantiateStreaming = async (source, imports) => {
+					const { instance, module } = await load(source, imports);
+					const calls = Object.entries(instance.exports).map(([name, call]) => [
+						name,
+						typeof call === "function" && /^desk_[a-z]+$/.test(name)
+							? (...given: unknown[]) => {
+									if (!state.breaks) return call(...given);
+									state.breaks--;
+									throw new WebAssembly.RuntimeError("unreachable");
+								}
+							: call,
+					]);
+					return { instance: { exports: Object.fromEntries(calls) }, module };
+				};
 			});
 			page.on("pageerror", (error) => refusals.push(String(error)));
 			await use(refusals);

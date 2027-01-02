@@ -1,7 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useSyncExternalStore } from "react";
 import {
 	ConnectionError,
-	type ConnectionIssue,
 	endSession,
 	pair,
 	sessionKey,
@@ -15,9 +14,7 @@ import {
 	type RpcConnection,
 	shellMethod,
 } from "./rpc";
-import { Shell, type ShellRows } from "./shell";
-
-type Status = "connecting" | "offline" | "live" | ConnectionIssue;
+import { broken, type Carries, Desk } from "./state/desk";
 
 function readSession() {
 	try {
@@ -88,166 +85,299 @@ export async function pairAnew(code: string, signal: AbortSignal) {
 	return { ...grant, stored, error: null };
 }
 
-const signedOut = { stored: null, token: null, canOperate: false, error: null };
+const foldedKey = "tern.web.folded";
 
-export function useSession(linkCode: string | null) {
-	const [session, setSession] = useState(() => {
-		const saved = readSession();
-		return linkCode === null ? saved : { ...saved, token: null };
-	});
-	const [pairing, setPairing] = useState(false);
-	const [status, setStatus] = useState<Status>("connecting");
-	const [rpc, setRpc] = useState<RpcConnection>();
-	const [rows, setRows] = useState<ShellRows>();
-	const exchange = useRef<AbortController>(null);
-	const transport = useRef<ReconnectingRpc>(null);
+/** The groups that the user folded in this browser, or none where it keeps nothing. */
+function readFolded(): string[] {
+	try {
+		const folded: unknown = JSON.parse(localStorage.getItem(foldedKey) ?? "[]");
+		return Array.isArray(folded)
+			? folded.filter((group) => typeof group === "string")
+			: [];
+	} catch {
+		return [];
+	}
+}
 
-	useEffect(() => {
-		if (!session.token) return;
-		const token = session.token;
-		let active = true;
-		const client = new ReconnectingRpc(
-			(signal) => socketUrl(token, signal),
-			(state) => {
-				if (!active) return;
-				setRpc(undefined);
-				if (state === "expiredSession") {
-					setRows(undefined);
-					try {
-						if (localStorage.getItem(sessionKey) === session.stored) {
-							forgetShellCache();
-							localStorage.removeItem(sessionKey);
-						}
-						setSession(signedOut);
-						setStatus("expiredSession");
-					} catch {
-						setSession({ ...signedOut, error: "storageUnavailable" });
-					}
-				} else {
-					if (state === "versionMismatch") setRows(undefined);
-					setStatus(state);
+/** An open socket, and how whoever follows the server over it has it begin anew or stay. */
+type Line = { rpc: RpcConnection; restart: () => void; ready: () => void };
+
+/** The session with the server, as the page goes by it. */
+type Held = {
+	signedIn: boolean;
+	token: string | null;
+	canOperate: boolean;
+	/** Once the connection is there. The link says when the threads are too. */
+	rpc?: RpcConnection;
+};
+
+const signedOut: Held = { signedIn: false, token: null, canOperate: false };
+
+/**
+ * Pairs the browser with the server, keeps the connection to it and hands the state what comes
+ * over it. What shows of that, the state says (`Desk.view`).
+ */
+export class Session {
+	readonly desk: Desk;
+	private held = signedOut;
+	private stored: string | null = null;
+	private exchange?: AbortController;
+	private client?: ReconnectingRpc;
+	private line?: Line;
+	private streams: (() => void)[] = [];
+	private readonly listeners = new Set<() => void>();
+
+	constructor(korean: boolean) {
+		const carries: Carries = {
+			call: (call, answer) => {
+				// A session that may only read cannot even say what the user saw.
+				const may =
+					this.held.canOperate ||
+					call.method !== "orchestration.dispatchCommand";
+				const asked =
+					may &&
+					this.line?.rpc
+						// The state names the method and writes what it takes, and reads its result.
+						.call(
+							call.method as "orchestration.searchThreads",
+							call.input as never,
+						);
+				if (!asked) answer();
+				else
+					asked.then(answer, (error) => {
+						console.error(`${call.method} failed:`, error);
+						answer();
+					});
+			},
+			pair: (code) => void this.exchangeCode(code),
+			fold: (groups) => {
+				try {
+					localStorage.setItem(foldedKey, JSON.stringify(groups));
+				} catch {
+					// They are folded until the page closes.
 				}
 			},
-			(rpc, restart, ready) => {
-				const shell = new Shell();
-				let synchronized = false;
-				rpc.subscribe(
-					shellMethod,
-					fullShell,
-					(item) => {
-						if (!active) return;
-						if (item.kind === "snapshot-required") {
-							restart();
-						} else if (item.kind === "synchronized") {
-							synchronized = true;
-							ready();
-							setRows(shell.groups());
-							setRpc(rpc);
-							setStatus("live");
-						} else if (shell.apply(item) && synchronized) {
-							setRows(shell.groups());
-						}
-					},
-					(error) => {
-						if (!active || error?.kind === "closed") return;
-						client.stop();
-						setRpc(undefined);
-						setStatus("shellUnavailable");
-					},
-				);
+			again: () => this.follow(),
+		};
+		this.desk = new Desk(
+			{
+				origin: window.location.origin.replace(/^http/, "ws"),
+				korean,
+				folded: readFolded(),
 			},
+			carries,
 		);
-		transport.current = client;
-		return () => {
-			active = false;
-			client.stop();
-		};
-	}, [session]);
+	}
 
-	useEffect(() => {
-		const sync = (event: StorageEvent) => {
+	readonly subscribe = (listener: () => void) => {
+		this.listeners.add(listener);
+		return () => this.listeners.delete(listener);
+	};
+
+	readonly view = () => this.held;
+
+	/** Goes on with the session of this browser, or pairs by the link the page came with. */
+	start(linkCode: string | null) {
+		const active = () =>
+			this.desk.ask({
+				kind: "active",
+				active: document.visibilityState === "visible" && document.hasFocus(),
+			});
+		window.addEventListener("focus", active);
+		window.addEventListener("blur", active);
+		document.addEventListener("visibilitychange", active);
+		active();
+		window.addEventListener("storage", (event) => {
 			if (
-				event.storageArea !== localStorage ||
-				(event.key !== sessionKey && event.key !== null)
+				event.storageArea === localStorage &&
+				(event.key === sessionKey || event.key === null)
 			)
-				return;
-			exchange.current?.abort();
-			transport.current?.stop();
-			setPairing(false);
-			setRows(undefined);
-			setStatus("connecting");
-			const saved = readSession();
-			if (!saved.token) forgetShellCache();
-			setSession(saved);
-		};
-		window.addEventListener("storage", sync);
-		return () => window.removeEventListener("storage", sync);
-	}, []);
+				this.anotherTab();
+		});
+		window.addEventListener("hashchange", () =>
+			this.openLink(
+				takePairingCode(new URL(window.location.href), window.history),
+			),
+		);
+		if (linkCode === null) this.resume();
+		else this.openLink(linkCode);
+	}
 
-	const connect = useCallback(async (code: string) => {
-		exchange.current?.abort();
+	/** Has the browser pair with what the user typed. */
+	pair(typed: string) {
+		this.desk.ask({ kind: "pair", typed });
+	}
+
+	signOut() {
+		this.exchange?.abort();
+		const { token } = this.held;
+		this.end(null);
+		try {
+			forgetSession(token);
+		} catch {
+			this.desk.ask({ kind: "notPaired", problem: "storageUnavailable" });
+		}
+	}
+
+	/** Tries again what the connection line says did not work. */
+	retry() {
+		const { form, link } = this.desk.view();
+		if (form.problem !== null)
+			this.desk.ask({ kind: "notPaired", problem: null });
+		if (link.kind !== "disconnected") return;
+		if (link.reason === "offline") this.client?.retryNow();
+		else if (link.reason === broken) this.desk.revive();
+		else this.connect();
+	}
+
+	private hold(held: Held) {
+		this.held = held;
+		for (const listener of this.listeners) listener();
+	}
+
+	/** Goes by what this browser has stored. */
+	private resume() {
+		const saved = readSession();
+		this.stored = saved.stored;
+		if (saved.token) this.begin(saved.token, saved.canOperate);
+		else if (saved.error)
+			this.desk.ask({ kind: "notPaired", problem: saved.error });
+	}
+
+	private anotherTab() {
+		this.exchange?.abort();
+		this.end(null);
+		if (!readSession().token) forgetShellCache();
+		this.resume();
+	}
+
+	/** An empty `code` is that of a link that has none. */
+	private openLink(code: string | null) {
+		if (code === null) return;
+		this.exchange?.abort();
+		this.desk.ask({
+			kind: "notPaired",
+			problem: code ? null : "expiredCode",
+		});
+		if (code) this.pair(code);
+	}
+
+	private async exchangeCode(code: string) {
+		this.exchange?.abort();
 		const request = new AbortController();
-		exchange.current = request;
-		setPairing(true);
-		setStatus("connecting");
+		this.exchange = request;
+		let problem: string | null = null;
 		try {
 			const paired = await pairAnew(code, request.signal);
-			if (!paired) return;
-			transport.current?.stop();
-			setRows(undefined);
-			setSession(paired);
+			if (paired) {
+				this.stored = paired.stored;
+				this.begin(paired.token, paired.canOperate);
+				return;
+			}
 		} catch (error) {
-			if (request.signal.aborted) return;
-			setStatus(error instanceof ConnectionError ? error.issue : "refused");
-		} finally {
-			if (!request.signal.aborted) setPairing(false);
+			problem = error instanceof ConnectionError ? error.issue : "refused";
 		}
-	}, []);
+		if (!request.signal.aborted) this.desk.ask({ kind: "notPaired", problem });
+	}
 
-	useEffect(() => {
-		function openLink(code: string | null) {
-			if (code) void connect(code);
-			else if (code === "") setStatus("expiredCode");
-		}
-		const hashChanged = () =>
-			openLink(takePairingCode(new URL(window.location.href), window.history));
-		openLink(linkCode);
-		window.addEventListener("hashchange", hashChanged);
-		return () => {
-			window.removeEventListener("hashchange", hashChanged);
-			exchange.current?.abort();
-		};
-	}, [connect, linkCode]);
+	private begin(token: string, canOperate: boolean) {
+		if (this.held.signedIn) this.end(null);
+		this.desk.ask({ kind: "signedIn" });
+		this.hold({ signedIn: true, token, canOperate });
+		this.connect();
+	}
 
-	function signOut() {
-		exchange.current?.abort();
-		transport.current?.stop();
-		setPairing(false);
-		setRows(undefined);
-		setStatus("connecting");
+	/** Ends it in this page, which then shows the form with this `problem`. */
+	private end(problem: string | null) {
+		this.client?.stop();
+		this.client = undefined;
+		this.drop();
+		this.desk.ask({ kind: "signedOut" });
+		// The form works after a state that could not be brought back too.
+		this.desk.revive();
+		this.desk.ask({ kind: "notPaired", problem });
+		this.hold(signedOut);
+	}
+
+	private connect() {
+		const { token } = this.held;
+		if (!token) return;
+		this.client?.stop();
+		this.client = new ReconnectingRpc(
+			(signal) => socketUrl(token, signal),
+			(state) => {
+				this.drop();
+				if (state === "connecting") this.desk.ask({ kind: "connecting" });
+				else if (state === "expiredSession") this.expire();
+				else this.desk.ask({ kind: "disconnected", reason: state });
+			},
+			(rpc, restart, ready) => {
+				this.line = { rpc, restart, ready };
+				this.desk.ask({ kind: "connected" });
+				this.hold({ ...this.held, rpc });
+				this.follow();
+			},
+		);
+	}
+
+	private drop() {
+		this.line = undefined;
+		this.streams = [];
+		if (this.held.rpc) this.hold({ ...this.held, rpc: undefined });
+	}
+
+	private expire() {
+		let problem = "expiredSession";
 		try {
-			forgetSession(session.token);
-			setSession(signedOut);
+			// Another tab may have paired anew.
+			if (localStorage.getItem(sessionKey) === this.stored) {
+				forgetShellCache();
+				localStorage.removeItem(sessionKey);
+			}
 		} catch {
-			setSession({ ...signedOut, error: "storageUnavailable" });
+			problem = "storageUnavailable";
 		}
+		this.end(problem);
 	}
 
-	function retry() {
-		if (status === "offline") transport.current?.retryNow();
-		else setSession((current) => ({ ...current }));
+	/** Follows what the state goes by, from its beginning. */
+	private follow() {
+		const { line } = this;
+		for (const stop of this.streams) stop();
+		this.streams = [];
+		if (!line) return;
+		const { rpc, restart, ready } = line;
+		this.streams = [
+			rpc.subscribe(
+				"subscribeServerConfig",
+				undefined,
+				(event) => this.desk.config(event),
+				(error) => {
+					// The list does without, as the desktop's does.
+					if (error?.kind !== "closed")
+						console.error("The server's config stopped:", error);
+				},
+			),
+			rpc.subscribe(
+				shellMethod,
+				fullShell,
+				(item) => {
+					if (item.kind === "snapshot-required") return restart();
+					this.desk.shell(item);
+					if (item.kind === "synchronized") ready();
+				},
+				(error) => {
+					if (error?.kind === "closed") return;
+					this.client?.stop();
+					this.drop();
+					this.desk.ask({ kind: "disconnected", reason: "shellUnavailable" });
+				},
+			),
+		];
 	}
+}
 
-	return {
-		signedIn: Boolean(session.token),
-		token: session.token,
-		canOperate: session.canOperate,
-		rpc: status === "live" ? rpc : undefined,
-		pairing,
-		status: session.error ?? status,
-		rows,
-		connect,
-		signOut,
-		retry,
-	};
+/** What the page has of the session, as it changes. */
+export function useSession(session: Session) {
+	return useSyncExternalStore(session.subscribe, session.view);
 }

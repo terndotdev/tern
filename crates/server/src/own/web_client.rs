@@ -28,16 +28,13 @@ const CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; sty
 const NO_STORE: &str = "no-store";
 const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 const NOT_INCLUDED: &str = "This tern-server build does not include the web client.\n";
-const PUBLIC_FILES: [(&str, &str); 7] = [
+const PUBLIC_FILES: [(&str, &str); 6] = [
     ("sw.js", "text/javascript; charset=utf-8"),
     ("service-worker.js", "text/javascript; charset=utf-8"),
     ("manifest.webmanifest", "application/manifest+json"),
     ("tern-192.png", "image/png"),
     ("tern-512.png", "image/png"),
     ("tern-maskable-512.png", "image/png"),
-    // Only in a build with the desktop's rules, which no release is yet (docs/web.md, "In a
-    // package").
-    ("state.html", "text/html; charset=utf-8"),
 ];
 
 #[derive(Default)]

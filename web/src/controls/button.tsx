@@ -20,27 +20,44 @@ const looks = {
 };
 
 /** For a button that Base UI makes. Anything else takes a [Button]. */
-export function buttonClass(look: keyof typeof looks) {
+export function buttonClass(look: keyof typeof looks, small = false) {
 	return cx(
-		"inline-flex min-h-button items-center justify-center rounded-lg border px-[0.75rem] font-medium",
+		"inline-flex items-center justify-center rounded-lg border font-medium",
+		small
+			? "min-h-[max(1.5rem,var(--spacing-button)-0.5rem)] px-[7px] text-xs"
+			: // With the edge, the 10px of the desktop.
+				"min-h-button px-[calc(0.625rem-1px)]",
 		looks[look],
 	);
 }
 
 export function Button({
 	look = "outline",
+	small,
 	...props
 }: Omit<ComponentProps<"button">, "className"> & {
 	look?: keyof typeof looks;
+	/** For a line of small words. */
+	small?: boolean;
 }) {
-	return <button type="button" {...props} className={buttonClass(look)} />;
+	return (
+		<button type="button" {...props} className={buttonClass(look, small)} />
+	);
 }
 
-/** `floating` lies over what scrolls, and `primary` is the main action where words have no room. */
+/**
+ * `small` is the desktop's usual one, as in the top bar, and grows for a finger. `bare` is for one
+ * in a field. `floating` lies over what scrolls, and `primary` is the main action where words have
+ * no room.
+ */
 const iconLooks = {
 	plain: cx(
 		"size-icon-button rounded-lg enabled:hover:bg-accent data-popup-open:bg-accent",
 	),
+	small: cx(
+		"size-[1.5rem] rounded-lg enabled:hover:bg-accent data-popup-open:bg-accent touch:size-icon-button *:[svg]:size-3.5 touch:*:[svg]:size-4",
+	),
+	bare: cx("size-[1.5rem] rounded-lg touch:size-icon-button"),
 	floating: cx(
 		"size-icon-button rounded-full border border-border bg-background enabled:hover:bg-accent data-popup-open:bg-accent",
 	),

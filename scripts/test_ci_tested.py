@@ -29,7 +29,7 @@ NUMBER = 34
 API = f"https://api.github.com/repos/{REPOSITORY}/"
 CALLED = f"{REPOSITORY}/.github/workflows/ci-macos.yml"
 MERGE_REF = f"refs/pull/{NUMBER}/merge"
-WEB_JOBS = ["common-bridge", "common-web", "common-web-browser"]
+WEB_JOBS = ["common-web-module", "common-bridge", "common-web", "common-web-browser"]
 
 
 def at(age):

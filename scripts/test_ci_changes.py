@@ -272,7 +272,7 @@ class Rules(unittest.TestCase):
     def test_web_build_includes_generated_types_and_their_schema(self):
         for path in ("web/src/main.tsx", "web/package.json", "assets/icons/tern-dark.svg"):
             selection = ci_changes.select([path], fake_graph)
-            self.assertEqual(ci_changes.job_names(selection), ["common-bridge", "common-web", "common-web-browser"])
+            self.assertEqual(ci_changes.job_names(selection), ["common-web-module", "common-bridge", "common-web", "common-web-browser"])
             self.assertEqual(dict(ci_changes.outputs(selection, fake_graph))["web"], "true")
         for part in ("protocol", "state"):
             needs = ci_changes.needs_of(f"web/src/{part}/generated.ts")
@@ -296,28 +296,19 @@ class Rules(unittest.TestCase):
     def test_a_change_to_what_a_browser_runs_builds_it_for_one(self):
         graph = {**FAKE, "tern-web": crate("crates/web", ["tern-usage-view"])}
         jobs = lambda path: ci_changes.job_names(ci_changes.select([path], lambda: graph))  # noqa: E731
+        # The web client runs on it, so its own tests run too.
         for path in ("crates/web/src/lib.rs", "crates/protocol/src/lib.rs"):
-            self.assertIn("common-wasm", jobs(path))
+            self.assertLessEqual({"common-web-module", "common-web", "common-web-browser", "common-wasm"}, set(jobs(path)))
         for path in ("crates/app/src/main.rs", "crates/server/src/lib.rs", "web/src/main.tsx"):
             self.assertNotIn("common-wasm", jobs(path))
-        for path in (
-            "scripts/wasm-test-runner.mjs",
-            "scripts/fetch-binaryen.sh",
-            "scripts/check-web-module.mjs",
-        ):
-            self.assertEqual(jobs(path), ["common-wasm"])
+        self.assertEqual(jobs("scripts/wasm-test-runner.mjs"), ["common-wasm"])
+        self.assertEqual(jobs("scripts/check-web-module.mjs"), ["common-web-module", "common-web", "common-web-browser"])
         for path in ("scripts/bundle-web.sh", "scripts/compress-web.mjs"):
-            self.assertEqual(jobs(path), ["common-bridge", "common-wasm"])
-        for path in (
-            "web/src/state/main.tsx",
-            "web/state.html",
-            "web/sw.js",
-            "web/vite.config.ts",
-            "web/package-lock.json",
-        ):
+            self.assertEqual(jobs(path), ["common-web-module", "common-bridge"])
+        for path in ("scripts/build-web-state", "scripts/fetch-web-tools.sh"):
             self.assertEqual(
                 jobs(path),
-                ["common-bridge", "common-web", "common-web-browser", "common-wasm"],
+                ["common-web-module", "common-bridge", "common-web", "common-web-browser", "common-wasm"],
             )
         self.assertTrue(ci_changes.everything(lambda: graph)["wasm"])
 
@@ -336,7 +327,7 @@ class Rules(unittest.TestCase):
             "packaging/linux/PKGBUILD",
         ):
             with self.subTest(path=path):
-                self.assertEqual(ci_changes.job_names(ci_changes.select([path], fake_graph)), ["common-bridge"])
+                self.assertEqual(ci_changes.job_names(ci_changes.select([path], fake_graph)), ["common-web-module", "common-bridge"])
 
     def test_the_scripts_tests_run_in_lint(self):
         self.assertEqual(ci_changes.needs_of("scripts/test_ci_changes.py"), {"lint"})
@@ -429,7 +420,7 @@ class Selection(unittest.TestCase):
                 selection = ci_changes.select(["bridge/src/claude/main.ts"], fake_graph)
             self.assertEqual(selection["crates"], set())
             self.assertEqual(
-                ci_changes.job_names(selection), ["common-bridge", "linux-server", "macos", *jobs]
+                ci_changes.job_names(selection), ["common-web-module", "common-bridge", "linux-server", "macos", *jobs]
             )
 
     def test_a_folder_no_crate_claims_selects_everything(self):

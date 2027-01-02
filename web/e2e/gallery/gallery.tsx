@@ -11,10 +11,10 @@ import { cx } from "../../src/controls/classes";
 import { CodeBlock } from "../../src/controls/code-block";
 import { Dot } from "../../src/controls/dot";
 import { Empty } from "../../src/controls/empty";
-import { Field } from "../../src/controls/field";
+import { Field, SearchField } from "../../src/controls/field";
 import { Confirm, Dialog, Menu, Popover } from "../../src/controls/overlays";
 import { Problem } from "../../src/controls/problem";
-import { Count, groupName, PickRow, shelfName } from "../../src/controls/rows";
+import { Count, pickable } from "../../src/controls/rows";
 import { Tabs } from "../../src/controls/tabs";
 import { Toasts, useToast } from "../../src/controls/toasts";
 import "./gallery.css";
@@ -27,6 +27,7 @@ function Gallery() {
 	const [dialog, openDialog] = useState(false);
 	const [confirm, openConfirm] = useState(false);
 	const [done, say] = useState("nothing");
+	const [query, find] = useState("harbor");
 	const toast = useToast();
 	return (
 		<main className="grid max-w-[40rem] gap-6 p-6">
@@ -51,6 +52,12 @@ function Gallery() {
 				<h2 className={name}>Field</h2>
 				<Field aria-label="Name" placeholder="Name" />
 				<Problem>The name is taken.</Problem>
+				<SearchField
+					label="Find"
+					clear="Clear"
+					query={query}
+					search={(query) => find(query)}
+				/>
 			</section>
 			<section className={group}>
 				<h2 className={name}>Over the page</h2>
@@ -115,16 +122,16 @@ function Gallery() {
 			<section className={group}>
 				<h2 className={name}>Rows</h2>
 				<div className="w-full">
-					<h3 className={shelfName}>
-						Pinned <Count>{1}</Count>
-					</h3>
-					<PickRow picked>Open row</PickRow>
-					<h3 className={groupName}>
-						Project <Count>{1}</Count>
-					</h3>
-					<PickRow picked={false} indented>
-						Another row
-					</PickRow>
+					<button
+						type="button"
+						className={cx(pickable, "flex w-full p-2")}
+						aria-current="page"
+					>
+						Open row <Count>{1}</Count>
+					</button>
+					<button type="button" className={cx(pickable, "flex w-full p-2")}>
+						Another row <Count>{2}</Count>
+					</button>
 				</div>
 			</section>
 			<section className={group}>
