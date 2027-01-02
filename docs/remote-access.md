@@ -1,6 +1,6 @@
 # Remote access
 
-How a phone, or another computer, reaches the user's `tern-server` from outside the local network: the routes compared, what has to be proven first, and what would rule each of them out (#1675, part of #1168). It is a design to decide from. The first two stages of the plan have passed: a page joined a tailnet by itself and carried tern, on test servers and then on Tailscale's own network. In the third, the helper that tern would start on the computer did what it has to on all three systems, against test servers. That helper is in the repository now (`tailnet/`, #1955), and nothing starts it yet. It has a [direction](#the-direction-funnel-to-add-a-device-then-the-tailnet) to prove first, no route is decided to ship, and the settings and screens below do not exist yet.
+How a phone, or another computer, reaches the user's `tern-server` from outside the local network: the routes compared, what has to be proven first, and what would rule each of them out (#1675, part of #1168). It is a design to decide from. The first two stages of the plan have passed: a page joined a tailnet by itself and carried tern, on test servers and then on Tailscale's own network. In the third, the helper that tern would start on the computer did what it has to on all three systems, against test servers. That helper is in the repository now (`tailnet/`) and in every package of tern (#1955), and nothing starts it yet. It has a [direction](#the-direction-funnel-to-add-a-device-then-the-tailnet) to prove first, no route is decided to ship, and the settings and screens below do not exist yet.
 
 Every claim is one of three, apart from what the maintainer **decided**, which [the next section](#where-things-stand) lists:
 
@@ -332,13 +332,14 @@ Each line, in either direction, is one JSON object. Either side ignores a field 
 
 | | macOS (arm64) | Linux (x86_64) | Windows (x86_64) |
 | --- | --- | --- | --- |
-| Where it goes (proposal) | `Contents/MacOS`, beside `tern-server` | `/usr/lib/tern-desktop` | Beside `tern-server.exe` |
-| Signing (confirmed) | Developer ID, and notarized until March 2027. `scripts/sign-macos-release.sh` signs `tern-server` and the adapter's files by name, so the helper has to be added there and in `scripts/bundle-macos.sh` | The package's signed checksum covers it | No Authenticode signature, like tern itself. The installer's signed checksum covers it |
+| Where it is | `Contents/MacOS/tern-tailnet`, beside `tern-server` | `/usr/lib/tern-desktop/tern-tailnet` | `tern-tailnet.exe`, beside `tern-server.exe` |
+| What it needs | macOS 13 or later, as every program built with [Go 1.27][go-macos] | No library | No library |
+| Signing | Developer ID, and notarized until March 2027, as `tern-server` is (`scripts/sign-macos-release.sh`) | The package's signed checksum covers it | No Authenticode signature, like tern itself. The installer's signed checksum covers it |
 | At the first start | Whether a prompt appears is not known: nobody has watched one | It works without root (confirmed) | `tsnet` as it is brings a firewall prompt. [A build that opens no port](#a-build-that-opens-no-port) brought none (confirmed) |
 
 **Confirmed: `tsnet` as it is opens ports on the computer.** One is a TCP port for calls between devices, which tern does not use ([source][src-peerapi]). On macOS and Windows it is open on every address, so whoever is on the same network can connect to it, though `tsnet` hangs up on anyone outside the tailnet. On Linux it is open on loopback alone ([source][src-peerapi-linux]). The others are UDP ports on every system, for direct connections between devices. The helper is built so that [it opens none of them](#a-build-that-opens-no-port).
 
-`tailnet/go.mod` names the version of Go and `go.sum` the checksums of the modules. One Linux job in CI, [`common-tailnet`](ci.md#jobs), tests the helper and builds it for all three systems when its folder changes, and Dependabot follows its modules. Packing it, and starting it on each system from its package, is the second half of #1955. The user cannot update the helper alone, so a security fix in Tailscale's client means a tern release the same day.
+`tailnet/go.mod` names the version of Go and `go.sum` the checksums of the modules. One Linux job in CI, [`common-tailnet`](ci.md#jobs), tests the helper and builds it for all three systems when its folder changes, and Dependabot follows its modules. Each release build makes its own with `scripts/bundle-tailnet.sh` and runs those tests on the one in the package, on macOS, Linux and Windows, before anything is signed ([CI](ci.md#release-workflow)). So does a pull request that changes `tailnet/`, since a new version of Tailscale could open a port on one system alone. The licenses of Go and of every module in the program are collected at each build (`scripts/go-licenses.py`) and are in the package as `licenses/TAILNET`. The user cannot update the helper alone, so a security fix in Tailscale's client means [a tern release the same day](release.md#a-security-fix-in-the-tailnet-helper).
 
 ### The third proof: the shared Go base
 
@@ -585,6 +586,7 @@ Simulators prove behavior. Every number in the table above comes from a real pho
 [emulator-network]: https://developer.android.com/studio/run/emulator-networking-address
 [ephemeral]: https://tailscale.com/docs/features/ephemeral-nodes
 [funnel]: https://tailscale.com/docs/features/tailscale-funnel
+[go-macos]: https://go.dev/doc/go1.27#darwin
 [go-panics]: https://go.dev/ref/spec#Handling_panics
 [go-wasm-roots]: https://github.com/golang/go/blob/go1.27.5/src/crypto/x509/root_wasm.go
 [https]: https://tailscale.com/docs/how-to/set-up-https-certificates

@@ -16,6 +16,7 @@ on:
       - "crates/app/windows/**"
       - "scripts/build-web-module"
       - "scripts/build-web-state"
+      - "scripts/bundle-tailnet.sh"
       - "scripts/bundle-web.sh"
       - "scripts/bundle-windows.sh"
       - "scripts/compress-web.mjs"
@@ -55,6 +56,10 @@ jobs:
         with:
           node-version: 26.13.1
           package-manager-cache: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tailnet/go.mod
+          cache: false
       - run: ./scripts/bundle-windows.sh "$RUNNER_TEMP/tern-windows-x86_64"
       - run: python scripts/smoke-windows.py "$RUNNER_TEMP/tern-windows-x86_64"
         env:

@@ -107,14 +107,15 @@ for key in CFBundleShortVersionString CFBundleVersion; do
 		fail "tern.app in $archive_name has $key '$found', not $version."
 	fi
 done
-for binary in tern tern-server; do
+for binary in tern tern-server tern-tailnet; do
 	archs="$(lipo -archs "$installed/Contents/MacOS/$binary" 2>/dev/null || true)"
 	if [[ " $archs " != *" arm64 "* ]]; then
 		fail "$binary in $archive_name has no arm64 code (found: ${archs:-none})."
 	fi
 done
 if ! codesign --verify --deep --strict "$installed" ||
-	! codesign --verify --strict "$installed/Contents/MacOS/tern-server"; then
+	! codesign --verify --strict "$installed/Contents/MacOS/tern-server" ||
+	! codesign --verify --strict "$installed/Contents/MacOS/tern-tailnet"; then
 	fail "tern.app in $archive_name does not pass codesign --verify."
 fi
 

@@ -4,12 +4,12 @@ Use this page to test a branch on a Windows 11 x86_64 PC without developer tools
 
 ## Get the build
 
-The **CI: Windows package** workflow (`.github/workflows/ci-windows-package.yml`) builds `tern.exe` and `tern-server.exe` in release, puts the packed Claude adapter, the [web client](web.md#served-by-tern-server) in `web\dist` and the licenses beside them (`scripts/bundle-windows.sh`), starts tern from the folder to check it (`scripts/smoke-windows.py`), and keeps the folder as the artifact `tern-windows-x86_64` for 14 days.
+The **CI: Windows package** workflow (`.github/workflows/ci-windows-package.yml`) builds `tern.exe`, `tern-server.exe` and `tern-tailnet.exe` in release, puts the packed Claude adapter, the [web client](web.md#served-by-tern-server) in `web\dist` and the licenses beside them (`scripts/bundle-windows.sh`), starts tern from the folder to check it (`scripts/smoke-windows.py`), and keeps the folder as the artifact `tern-windows-x86_64` for 14 days.
 
 - It runs by itself on a pull request that changes how the folder or installer is made.
 - For any other branch, run it by hand: `gh workflow run ci-windows-package.yml --ref <branch>`, or **Run workflow** in Actions.
 
-Both programs carry the C runtime, which the script links in, so the PC needs no Visual C++ Redistributable.
+`tern.exe` and `tern-server.exe` carry the C runtime, which the script links in, and `tern-tailnet.exe` is a Go program without one, so the PC needs no Visual C++ Redistributable.
 
 ## Try the installer
 
@@ -39,7 +39,7 @@ The same workflow keeps a separate `tern-windows-installer-test` artifact for 14
 - A picture, a video or a page an agent made on this PC shows in the thread.
 - A terminal opens with PowerShell 7, or with the PowerShell in Windows where that is not installed. To open another shell, such as Git Bash, set the environment variable `TERN_TERMINAL_SHELL` to its path and start tern again. Closing a terminal ends what runs in it, and leaves a program with a window of its own, such as an editor opened from it.
 - A server started in a terminal, such as `npm run dev`, is listed as that thread's local server within a few seconds, and stopping it there ends it. Windows cannot ask it to clean up first.
-- Task Manager shows `tern.exe` and `tern-server.exe`, and both are gone after tern's window is closed.
+- Task Manager shows `tern.exe` and `tern-server.exe`, and both are gone after tern's window is closed. `tern-tailnet.exe`, which joins a [tailnet](remote-access.md#the-helper), does not run: nothing starts it yet.
 - `%LOCALAPPDATA%\tern` holds `settings.json`, `server.json`, `tern-server.log` and `server`. No `Library` folder appears in the user's folder.
 - After a restart, the window opens where it was, and the settings are kept.
 - The Preview panel opens a page in WebView2. Test its address bar, reload and find actions, and ordinary editing in a page field. The default tern shortcuts use Ctrl.

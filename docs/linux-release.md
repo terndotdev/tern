@@ -195,6 +195,12 @@ profile survives an upgrade, reinstall and removal, and that a new one uses
 the XDG folders. A build-only call keeps
 the packages on its runner and returns an empty artifact ID.
 
+Both packages hold `tern-tailnet`, the Go helper that joins a tailnet
+([Remote access](remote-access.md#the-helper)), in `/usr/lib/tern-desktop`, and
+the licenses of what it is built from as `TAILNET` in
+`/usr/share/licenses/tern-desktop`. Nothing starts it yet. The checks run its
+tests on the installed one in each container.
+
 Neither package carries the Claude Agent SDK. tern-server downloads it from
 npm when the person installs it, and the checks fail if any file of
 `@anthropic-ai/claude-agent-sdk` is under `/usr/lib/tern-desktop`. The smoke

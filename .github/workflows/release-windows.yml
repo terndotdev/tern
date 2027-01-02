@@ -85,8 +85,17 @@ jobs:
         with:
           node-version: 26.13.1
           package-manager-cache: false
+      # Builds the helper that joins a tailnet.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tailnet/go.mod
+          cache: false
       - name: Build the Windows bundle
         run: ./scripts/bundle-windows.sh "$RUNNER_TEMP/tern-windows-x86_64"
+      # The helper in the bundle, which the next step finds unchanged in the
+      # installation. It opens no port, so no firewall asks about it.
+      - name: Run the tailnet helper against Tailscale's test servers
+        run: ./scripts/check-tailnet.sh --packaged "$RUNNER_TEMP/tern-windows-x86_64/tern-tailnet.exe"
       - name: Test install, launch, upgrade and uninstall
         shell: pwsh
         run: ./scripts/check-windows-installer.ps1

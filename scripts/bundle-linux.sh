@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build on Ubuntu 24.04 x86_64. Write a .deb and the input for Arch makepkg
-# from the same binaries and packed Claude adapter.
+# from the same binaries and packed Claude adapter. Needs the version of Go
+# tailnet/go.mod names, for tern-tailnet.
 # usage: scripts/bundle-linux.sh <new output directory>
 set -euo pipefail
 umask 022
@@ -40,6 +41,9 @@ install -Dm755 "$target/release/tern" "$lib/tern"
 install -Dm755 "$target/release/tern-server" "$lib/tern-server"
 ./scripts/bundle-bridge.sh "$lib/bridge"
 ./scripts/bundle-web.sh "$lib/web"
+licenses="$stage/usr/share/licenses/tern-desktop"
+install -d "$licenses"
+./scripts/bundle-tailnet.sh "$lib" "$licenses/TAILNET"
 install -d "$stage/usr/bin"
 ln -s ../lib/tern-desktop/tern "$stage/usr/bin/tern-desktop"
 install -Dm644 "packaging/linux/$app_id.desktop" "$stage/usr/share/applications/$app_id.desktop"
@@ -74,6 +78,7 @@ copyright_block() {
 	copyright_block "AWS-LC cryptography: ISC, Apache-2.0, MIT and BSD-3-Clause" licenses/AWS-LC
 	copyright_block "Pierre file icons: Apache-2.0" crates/explorer-view/assets/file-icons/LICENSE.md
 	copyright_block "npm packages in the web client: each under the license it names" "$lib/web/dist/THIRD-PARTY-LICENSES.txt"
+	copyright_block "Go and its modules in tern-tailnet: each under the license it names" "$licenses/TAILNET"
 } > "$stage/usr/share/doc/tern-desktop/copyright"
 install -d "$stage/DEBIAN"
 cat > "$stage/DEBIAN/control" <<EOF

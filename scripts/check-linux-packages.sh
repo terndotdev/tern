@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the Arch package and install each package in a disposable container.
-# Run on an amd64 machine with Docker and the modern Node used by smoke-server.mjs.
+# Run on an amd64 machine with Docker, the modern Node used by smoke-server.mjs
+# and the version of Go tailnet/go.mod names.
 # A failure of the installed app scenario leaves the app's and the server's logs
 # in <bundle-linux output>/logs, in a folder for each system.
 # usage: scripts/check-linux-packages.sh <bundle-linux output>
@@ -25,6 +26,12 @@ install -Dm644 "$root/scripts/smoke-server.mjs" "$scratch/scripts/smoke-server.m
 install -Dm644 "$root/scripts/smoke-installed-app.mjs" "$scratch/scripts/smoke-installed-app.mjs"
 install -Dm644 -t "$scratch/scripts/installed-app" "$root"/scripts/installed-app/*.mjs
 install -Dm644 "$root/bridge/test/fixtures/fake-claude.mjs" "$scratch/bridge/test/fixtures/fake-claude.mjs"
+# The tests that run tern-tailnet, as a program, since no container has Go.
+(
+	source "$root/scripts/tailnet-env.sh"
+	cd "$root/tailnet"
+	go test -c -trimpath -tags "$tailnet_tags" -o "$scratch/tailnet-tests" ./e2e
+)
 # The packages ship no Claude Agent SDK; the container is offline, so the
 # smoke checks get the pinned one here and put it where tern-server installs it.
 "$root/scripts/stage-claude-sdk.sh" "$scratch/claude-agent-sdk"
@@ -80,6 +87,11 @@ check_package() {
 		esac
 		useradd -m -d /tmp/package-test -s /bin/bash package-test
 	' setup "/package/${previous##*/}"
+	# The installed tern-tailnet, by a user without rights. Its tests stay inside the container,
+	# but without any network Tailscale's code would wait for one.
+	docker exec --workdir /tmp/package-test "$container" runuser -u package-test -- \
+		env -i HOME=/tmp/package-test PATH=/usr/bin:/bin \
+		TERN_TAILNET=/usr/lib/tern-desktop/tern-tailnet /check/tailnet-tests -test.timeout 5m
 	docker network disconnect bridge "$container"
 	docker exec "$container" /check/scripts/check-linux-installation.sh "/package/${package##*/}" \
 		"$version" "/package/${previous##*/}"

@@ -22,6 +22,14 @@ Releases go out on Saturdays in Korea (KST). A release takes one button and the 
 
 A same-day fix merges first, then repeats steps 2 to 5: `scripts/bump-version.sh` counts `N` up when the version already has today's date.
 
+### A security fix in the tailnet helper
+
+Every package holds `tern-tailnet`, which has Tailscale's client in it and is to face the network ([Remote access](remote-access.md#the-helper)). A person cannot update it without tern. So a security fix in Tailscale's client, in another module of `tailnet/go.mod` or in Go ships the same day, and does not wait for Saturday:
+
+1. Dependabot opens a pull request for a module with a known weakness, without waiting for its monthly run. For a fix it does not know of, such as one Tailscale announces in its [security bulletins](https://tailscale.com/security-bulletins), or a new version of Go, change `tailnet/go.mod` by hand and run `scripts/check-tailnet.sh`.
+2. Besides `check`, wait for **CI: Installed app**, which runs the helper from the package on all three systems. It is not required, but it alone shows that the new version still opens no port on macOS and Windows.
+3. Merge it, then run **Release: Cut** and go on as for any [same-day fix](#cutting-a-release).
+
 **Release: Cut** refuses to start, and its run summary says what to do, when:
 
 - it runs on a branch other than `main`;
@@ -133,7 +141,7 @@ Releases are signed in GitHub Actions, never on a maintainer's Mac, so every rel
   - `MACOS_NOTARY_KEY`, `MACOS_NOTARY_KEY_ID` and `MACOS_NOTARY_ISSUER`: until March 2027, the App Store Connect API key for `notarytool` (the `.p8` file's text), its key ID and its issuer ID.
   - `RELEASE_SIGNING_PRIVATE_KEY`: the armored OpenPGP release key, whose fingerprint `release-key` pins.
 - The job in `release-macos.yml` builds and tests the bundle with `contents: read` and no secrets, and on a tag hands the tested app to `release-macos` with its digest. `release-macos` checks the digest, then runs:
-  - `scripts/sign-macos-release.sh`: imports the certificate into a temporary keychain it deletes afterwards, puts that keychain first on the keychain search list while it signs (codesign finds no identity in a keychain off the list, even one `--keychain` names) and puts the list back, and a later `always()` step deletes it too if the job was stopped first. It signs `tern-server`, any native file under the Claude adapter's folder, then the app, with the hardened runtime and a secure timestamp, and checks each signature's certificate, chain, runtime flag and timestamp. Until the table's `notarize-until`, it notarizes the app, staples it and checks it with `spctl`. It then packs `tern-macos-arm64.dmg` with `scripts/bundle-macos-dmg.sh`, signs the image and, until that date, notarizes and staples it too. Last, `scripts/bundle-macos-zip.sh` packs the signed, stapled app into `tern-macos-arm64.zip` and writes `latest-macos.json`, and the script adds `install-macos.sh`. Each signature it makes must carry the table's `team-id`.
+  - `scripts/sign-macos-release.sh`: imports the certificate into a temporary keychain it deletes afterwards, puts that keychain first on the keychain search list while it signs (codesign finds no identity in a keychain off the list, even one `--keychain` names) and puts the list back, and a later `always()` step deletes it too if the job was stopped first. It signs `tern-server`, `tern-tailnet`, any native file under the Claude adapter's folder, then the app, with the hardened runtime and a secure timestamp, and checks each signature's certificate, chain, runtime flag and timestamp. Until the table's `notarize-until`, it notarizes the app, staples it and checks it with `spctl`. It then packs `tern-macos-arm64.dmg` with `scripts/bundle-macos-dmg.sh`, signs the image and, until that date, notarizes and staples it too. Last, `scripts/bundle-macos-zip.sh` packs the signed, stapled app into `tern-macos-arm64.zip` and writes `latest-macos.json`, and the script adds `install-macos.sh`. Each signature it makes must carry the table's `team-id`.
   - `scripts/sign-release-checksums.sh`: writes `SHA256SUMS-macos`, its signature and `tern-release.asc`, and checks them against the exported key alone.
   - A missing secret, a failed notarization or a failed check fails the job with a message that names what is missing, and nothing is uploaded.
 - `release-linux.yml` hands both tested packages and their digests to `release-linux` in `release.yml`. After checking the handoff, the job calls `scripts/sign-linux-release.sh` to stage the packages, their copies under the names that stay the same, and the installer. That script calls `scripts/sign-release-checksums.sh` with the same release key as macOS.

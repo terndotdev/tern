@@ -164,6 +164,8 @@ RULES = [
         ("scripts/bundle-bridge.sh", "scripts/check-bridge.sh", "scripts/smoke-server.mjs"),
         (BRIDGE,),
     ),
+    # What writes the licenses of the Go helper, whose tests common-lint runs.
+    (("scripts/go-licenses.py",), (LINT, TAILNET)),
     # The Go helper, and how it is built and checked. No crate reads any of it.
     (
         (

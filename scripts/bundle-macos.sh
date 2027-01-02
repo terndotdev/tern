@@ -6,7 +6,9 @@
 # Contents/Resources/bridge: scripts/bundle-bridge.sh packs it with tern's
 # license and a NOTICE, without the Claude Agent SDK, which tern-server
 # installs when the person asks, and needs Node with npm (TERN_NODE, default:
-# node on PATH). The app icon is compiled from
+# node on PATH). Beside them is tern-tailnet, which joins a tailnet
+# (docs/remote-access.md, "The helper") and needs the version of Go
+# tailnet/go.mod names. The app icon is compiled from
 # assets/icons by Xcode's actool, which needs Xcode 26 or later: light and dark
 # appearances, tinted and clear styles from the same mark, and a
 # light tern.icns for older macOS.
@@ -35,6 +37,7 @@ cp "$target/release/tern-server" "$app/Contents/MacOS/tern-server"
 "$root/scripts/bundle-web.sh" "$app/Contents/Resources/web"
 cp "$root/LICENSE" "$app/Contents/Resources/"
 mkdir -p "$app/Contents/Resources/licenses"
+"$root/scripts/bundle-tailnet.sh" "$app/Contents/MacOS" "$app/Contents/Resources/licenses/TAILNET"
 cp "$root/licenses/T3-CODE" "$app/Contents/Resources/licenses/T3-CODE"
 cp "$root/licenses/LUCIDE" "$app/Contents/Resources/licenses/LUCIDE"
 cp "$root/licenses/OCTICONS" "$app/Contents/Resources/licenses/OCTICONS"
@@ -99,7 +102,9 @@ if [[ -z "$identity" ]]; then
 		sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) "Apple Development: .*"$/\1/p' | head -n 1)"
 fi
 # Nested code is signed before the bundle that seals it.
-codesign --force --options runtime --sign "${identity:--}" "$app/Contents/MacOS/tern-server"
+for program in tern-server tern-tailnet; do
+	codesign --force --options runtime --sign "${identity:--}" "$app/Contents/MacOS/$program"
+done
 codesign --force --options runtime --entitlements "$root/scripts/tern.entitlements" --sign "${identity:--}" "$app"
 
 if [[ "${1:-}" == "--install" ]]; then

@@ -32,9 +32,11 @@ on:
       - "scripts/check-linux-installation.sh"
       - "scripts/check-linux-packages.sh"
       - "scripts/check-macos-installation.sh"
+      - "scripts/check-tailnet.sh"
       - "scripts/check-windows-installer.ps1"
       - "scripts/compress-web.mjs"
       - "scripts/fetch-web-tools.sh"
+      - "scripts/go-licenses.py"
       - "scripts/package-windows.py"
       - "scripts/smoke-linux-installed.sh"
       - "scripts/smoke-server.mjs"
@@ -42,6 +44,10 @@ on:
       - "scripts/stage-claude-sdk.sh"
       - "scripts/tern.entitlements"
       - "scripts/windows-installer.iss"
+      # The helper that joins a tailnet. A new version of Tailscale could have it
+      # open a port on one system alone, which ci.yml sees on Linux only.
+      - "scripts/tailnet-env.sh"
+      - "tailnet/**"
       # The scenario.
       - "bridge/test/fixtures/fake-claude.mjs"
       - "scripts/installed-app/**"

@@ -85,6 +85,12 @@ jobs:
         with:
           node-version: 26.13.1
           package-manager-cache: false
+      # Builds the helper that joins a tailnet, and its tests, which run it from
+      # each installed package.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tailnet/go.mod
+          cache: false
       - name: Install Linux build libraries
         run: |
           ./scripts/ci-gpui-packages.sh start

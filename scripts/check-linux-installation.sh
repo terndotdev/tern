@@ -107,6 +107,7 @@ remove_package
 test ! -e /usr/bin/tern-desktop
 test ! -L /usr/bin/tern-desktop
 test ! -e "$lib/tern"
+test ! -e "$lib/tern-tailnet"
 test ! -e "$lib/web"
 test ! -e "/usr/share/applications/$app_id.desktop"
 test ! -e "/usr/share/icons/hicolor/scalable/apps/$app_id.svg"
