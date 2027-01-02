@@ -120,5 +120,21 @@
 	--color-surface-find-match-text: light-dark(#21180a, #f5f5f5);
 	--color-surface-find-match-active: light-dark(#eea52b, #eea52b);
 	--color-surface-find-match-active-text: light-dark(#21180a, #21180a);
+	--color-terminal-black: light-dark(#24292f, #3b4048);
+	--color-terminal-red: light-dark(#cf222e, #f47067);
+	--color-terminal-green: light-dark(#116329, #57ab5a);
+	--color-terminal-yellow: light-dark(#7d4e00, #c69026);
+	--color-terminal-blue: light-dark(#0550ae, #539bf5);
+	--color-terminal-magenta: light-dark(#8250df, #b083f0);
+	--color-terminal-cyan: light-dark(#1b7c83, #39c5cf);
+	--color-terminal-white: light-dark(#6e7781, #adbac7);
+	--color-terminal-bright-black: light-dark(#57606a, #768390);
+	--color-terminal-bright-red: light-dark(#a40e26, #ff938a);
+	--color-terminal-bright-green: light-dark(#1a7f37, #6bc46d);
+	--color-terminal-bright-yellow: light-dark(#633c01, #daaa3f);
+	--color-terminal-bright-blue: light-dark(#0969da, #6cb6ff);
+	--color-terminal-bright-magenta: light-dark(#6639ba, #dcbdfb);
+	--color-terminal-bright-cyan: light-dark(#3192aa, #56d4dd);
+	--color-terminal-bright-white: light-dark(#8c959f, #cdd9e5);
 	--color-claude-mark: #d97757;
 }
