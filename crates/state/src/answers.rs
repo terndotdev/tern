@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use tern_composer::composer_attachments::{ComposerAttachments, Staged, State as FileState};
 use tern_composer::shown::Question;
+pub use tern_composer::shown::Step;
 use tern_conversation::PendingQuestions;
 use tern_conversation::facts::Facts;
 pub use tern_conversation::questions::QuestionKey;
@@ -26,14 +27,6 @@ const CHOICE_SHOWS: Duration = Duration::from_millis(200);
 
 /// A file of a composer, with its preview by the number the window has that under.
 pub type File = Staged<PictureId>;
-
-/// Where the user goes from the question shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Step {
-    /// To the next one, or after the last to send the answers.
-    Next,
-    Previous,
-}
 
 /// What the user does about what the provider waits on.
 #[derive(Clone)]

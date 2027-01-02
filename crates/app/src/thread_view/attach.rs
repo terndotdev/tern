@@ -3,10 +3,9 @@
 //! `tern_composer_view::attachments`; a sent message's images are fetched
 //! here and drawn by `tern_conversation_view::sent_images`.
 
-use tern_composer::composer_attachments::{ComposerAttachments, Staged};
-use tern_composer_view::attachments as attachments_view;
+use tern_composer_view::attachments::Gallery;
 pub(super) use tern_composer_view::intake::Preview;
-use tern_composer_view::intake::{self, Intake, preview};
+use tern_composer_view::intake::preview;
 pub(super) use tern_conversation_view::images::{SentImage, SentImages};
 use tern_conversation_view::rows::{preload_opened, unfetched};
 use tern_conversation_view::sent_images::ratio;
@@ -16,21 +15,7 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
-pub(super) type Attachments = ComposerAttachments<Preview>;
-
 impl ThreadView {
-    /// Whether there is a thread or a new thread to attach to.
-    pub(super) fn can_attach(&self) -> bool {
-        self.held.place().is_some()
-    }
-
-    /// Puts a mention of the file at `path`, from the thread's folder, at the
-    /// end of the composer, and the caret after it.
-    pub fn add_file_mention(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        tern_composer_view::chips::mention_file(&self.held.field, path, window, cx);
-        self.focus_composer(window, cx);
-    }
-
     /// Asks for the images of the rows and the queue that are not fetched
     /// yet, and reads the images steps opened.
     pub(super) fn load_sent_images(&mut self, cx: &mut Context<Self>) {
@@ -90,70 +75,19 @@ impl ThreadView {
     }
 }
 
-/// What taking files in asks of the thread view.
-impl intake::Host for ThreadView {
-    fn field(&self) -> &Entity<TextareaState> {
-        &self.held.field
-    }
-
-    fn attachments(&mut self) -> &mut Attachments {
-        &mut self.held.attachments
-    }
-
-    fn intake(&self) -> Intake {
-        match self.can_attach() {
-            true => self.talk.composer().intake(),
-            false => Intake::Nowhere,
-        }
-    }
-
-    fn clear_errors(&mut self, cx: &mut Context<Self>) {
-        self.ask(TalkAsk::Attach, cx);
-        self.attach_error = None;
-    }
-
-    fn set_attach_error(&mut self, reason: Option<SharedString>) {
-        self.attach_error = reason;
-    }
-
-    fn finish_elsewhere(
-        &mut self,
-        id: &str,
-        result: Result<Arc<Attachment>, AttachError>,
-        preview: Option<Preview>,
-        cx: &mut Context<Self>,
-    ) {
-        cx.emit(ThreadViewEvent::FileRead {
-            file: id.to_owned(),
-            result,
-            preview,
-        });
-    }
-}
-
-/// What the attachment strip asks of the thread view.
-impl attachments_view::Host for ThreadView {
-    type Gallery = images::Items;
-
-    fn gallery(shown: &[&Staged<Preview>]) -> images::Items {
-        shown
-            .iter()
-            .filter_map(|staged| {
-                Some(images::ViewerItem {
-                    name: staged.name.clone().into(),
-                    source: images::Source::Image(staged.preview.clone()?),
-                    location: None,
-                })
+/// Has the thumbnails of the composer open the image viewer over the view of `cx`.
+pub(super) fn gallery(cx: &Context<ThreadView>) -> Gallery {
+    #[expect(clippy::disallowed_methods, reason = "not moved to tern-state yet")]
+    let view = cx.weak_entity();
+    Box::new(move |pictures| {
+        let pictures = pictures.into_iter();
+        let items: images::Items = pictures
+            .map(|(name, picture)| images::ViewerItem {
+                name,
+                source: images::Source::Image(picture),
+                location: None,
             })
-            .collect()
-    }
-
-    fn viewable(
-        tile: Stateful<Div>,
-        gallery: &images::Items,
-        index: usize,
-        view: &WeakEntity<Self>,
-    ) -> Stateful<Div> {
-        images::viewable(tile, gallery, index, view)
-    }
+            .collect();
+        Box::new(move |tile, index| images::viewable(tile, &items, index, &view))
+    })
 }

@@ -180,7 +180,9 @@ fn back_in_scratch(cx: &mut TestAppContext) {
                 back()
             };
             assert_eq!(desk.shows(&view), all, "{case}");
-            view.update(desk.cx, |view, _| drop(view.attachments().take()));
+            view.update(desk.cx, |view, cx| {
+                drop(view.with_files(cx, |files| files.take()))
+            });
             desk.type_in(&view, "");
         }
     }
@@ -317,7 +319,7 @@ fn read_in_scratch(cx: &mut TestAppContext) {
     desk.cx.update(|window, cx| {
         view.update(cx, |view, cx| {
             let paths = gpui_kit::ExternalPaths(vec![path].into());
-            intake::drop_files(view, &paths, window, cx);
+            view.drop_files(&paths, window, cx);
             view.advance_question(window, cx);
         });
         // It is still read as the question before shows.

@@ -3,14 +3,14 @@
 use std::sync::Arc;
 
 use tern_composer::composer_attachments::ComposerAttachments;
+use tern_composer::shown::Step;
 use tern_conversation::facts::{Facts, WaitingApproval, WaitingQuestions};
 use tern_protocol::command::Command;
 use tern_protocol::ids::RuntimeRequestId;
 use tern_protocol::thread::ApprovalDecision;
 
 use super::super::super::{
-    AnswerAsk, AnswerStep, Carried, Compose, File, Pane, PictureId, QuestionKey, TalkAsk,
-    TalkChange, ToSend,
+    AnswerAsk, Carried, Compose, File, Pane, PictureId, QuestionKey, TalkAsk, TalkChange, ToSend,
 };
 use super::beside::id;
 use super::talk::{came, window_of_two};
@@ -78,7 +78,7 @@ impl Window {
         self.take(Input::Talk(TalkChange::Asked { stream, ask }))
     }
 
-    fn step(&mut self, question: QuestionKey, step: AnswerStep, files: Vec<File>) -> Out {
+    fn step(&mut self, question: QuestionKey, step: Step, files: Vec<File>) -> Out {
         let step = AnswerAsk::Step {
             question,
             step,
@@ -262,7 +262,7 @@ fn questions_keep_what_was_given_for_each_until_all_go() {
     let stream = window.stream(Pane::Main);
     window.tells(stream, questions("request", &["first", "second"]));
     assert_eq!(window.shown_question(), Some((key("request", 0), false)));
-    let nothing = window.step(key("request", 0), AnswerStep::Next, Vec::new());
+    let nothing = window.step(key("request", 0), Step::Next, Vec::new());
     assert!(
         nothing.effects.is_empty() && sent(&nothing).is_none(),
         "it needs an answer"
@@ -270,45 +270,33 @@ fn questions_keep_what_was_given_for_each_until_all_go() {
 
     window.types(key("request", 0), "Because");
     assert_eq!(window.shown_question(), Some((key("request", 0), true)));
-    let out = window.step(
-        key("request", 0),
-        AnswerStep::Next,
-        vec![file("a.md", true)],
-    );
+    let out = window.step(key("request", 0), Step::Next, vec![file("a.md", true)]);
     assert_eq!(composed(out), (Some(String::new()), Some(Vec::new())));
     // A file answers on its own.
     let asked = window.talk_shown(Pane::Main).composer.question.unwrap();
     assert!(!asked.moves_on && asked.moves_on_with_files);
-    let back = window.step(
-        key("request", 1),
-        AnswerStep::Previous,
-        vec![file("b.png", true)],
-    );
+    let back = window.step(key("request", 1), Step::Previous, vec![file("b.png", true)]);
     assert_eq!(
         composed(back),
         (Some("Because".into()), Some(vec!["a.md".into()]))
     );
     // What was clicked for the question before does nothing now.
-    let late = window.step(key("request", 1), AnswerStep::Next, Vec::new());
+    let late = window.step(key("request", 1), Step::Next, Vec::new());
     assert!(late.effects.is_empty());
-    let on = window.step(
-        key("request", 0),
-        AnswerStep::Next,
-        vec![file("a.md", true)],
-    );
+    let on = window.step(key("request", 0), Step::Next, vec![file("a.md", true)]);
     assert_eq!(
         composed(on),
         (Some(String::new()), Some(vec!["b.png".into()]))
     );
 
     let files = vec![file("b.png", true)];
-    let out = window.step(key("request", 1), AnswerStep::Next, files.clone());
+    let out = window.step(key("request", 1), Step::Next, files.clone());
     let (answer, attached) = sent(&out).unwrap();
     let named = |question: &str, file: &str| (question.to_owned(), vec![file.to_owned()]);
     assert_eq!(attached, [named("first", "a.md"), named("second", "b.png")]);
     assert_eq!(composed(out), (Some(String::new()), Some(Vec::new())));
     assert!(window.talk_shown(Pane::Main).question.unwrap().responding);
-    let again = window.step(key("request", 1), AnswerStep::Next, files);
+    let again = window.step(key("request", 1), Step::Next, files);
     assert!(sent(&again).is_none() && again.effects.is_empty());
     assert_eq!(window.state.pictures().len(), 2, "they may come back");
 
@@ -333,20 +321,20 @@ fn an_answer_waits_for_the_files_that_are_still_read() {
     window.types(key("request", 0), "See the notes");
     let read = file("notes.md", false);
     let id = read.id.clone();
-    let stays = window.step(key("request", 0), AnswerStep::Next, vec![read.clone()]);
+    let stays = window.step(key("request", 0), Step::Next, vec![read.clone()]);
     assert!(stays.effects.is_empty());
 
     // It can also have been left by going back.
-    window.step(key("request", 0), AnswerStep::Next, Vec::new());
+    window.step(key("request", 0), Step::Next, Vec::new());
     window.types(key("request", 1), "And these");
-    window.step(key("request", 1), AnswerStep::Previous, vec![read]);
-    window.step(key("request", 0), AnswerStep::Next, Vec::new());
+    window.step(key("request", 1), Step::Previous, vec![read]);
+    window.step(key("request", 0), Step::Next, Vec::new());
     let last = vec![file("other.md", true)];
     // Now the first keeps one that is read, as the window has it.
     let first = file("late.md", false);
     let late = first.id.clone();
-    window.step(key("request", 1), AnswerStep::Previous, last.clone());
-    let kept = window.step(key("request", 0), AnswerStep::Previous, vec![first]);
+    window.step(key("request", 1), Step::Previous, last.clone());
+    let kept = window.step(key("request", 0), Step::Previous, vec![first]);
     assert!(kept.effects.is_empty(), "there is none before the first");
     for file in [id, late] {
         let result = tern_composer::attachments::attach("notes.md", b"# Notes".to_vec());
@@ -356,8 +344,8 @@ fn an_answer_waits_for_the_files_that_are_still_read() {
             preview: None,
         }));
     }
-    window.step(key("request", 0), AnswerStep::Next, Vec::new());
-    let out = window.step(key("request", 1), AnswerStep::Next, last);
+    window.step(key("request", 0), Step::Next, Vec::new());
+    let out = window.step(key("request", 1), Step::Next, last);
     assert!(sent(&out).is_some());
 }
 
@@ -414,7 +402,7 @@ fn what_was_given_stays_while_the_same_request_waits_over_a_connection_that_come
     window.tells(stream, both());
     window.types(key("request", 0), "Because");
     let files = vec![file("a.png", true)];
-    window.step(key("request", 0), AnswerStep::Next, files);
+    window.step(key("request", 0), Step::Next, files);
     // A choice that was about to go on does not, and is picked still.
     let pick = AnswerAsk::Pick {
         question: key("request", 1),
@@ -437,7 +425,7 @@ fn what_was_given_stays_while_the_same_request_waits_over_a_connection_that_come
     window.now += PICKED;
     let time = window.time();
     assert!(window.take(Input::Woke(time)).effects.is_empty());
-    let back = window.step(key("request", 1), AnswerStep::Previous, Vec::new());
+    let back = window.step(key("request", 1), Step::Previous, Vec::new());
     let first = (Some("Because".to_owned()), Some(vec!["a.png".to_owned()]));
     assert_eq!(composed(back), first);
 
@@ -466,7 +454,7 @@ fn an_answer_that_nobody_heard_of_can_be_given_again_if_its_question_waits_still
     window.tells(stream, asked());
     window.types(key("request", 0), "Because");
     let files = vec![file("a.png", true)];
-    let out = window.step(key("request", 0), AnswerStep::Next, files.clone());
+    let out = window.step(key("request", 0), Step::Next, files.clone());
     let (answer, _) = sent(&out).unwrap();
     // Once more before the thread came.
     for _ in 0..2 {
@@ -486,7 +474,7 @@ fn an_answer_that_nobody_heard_of_can_be_given_again_if_its_question_waits_still
     let given = (Some("Because".to_owned()), Some(vec!["a.png".to_owned()]));
     assert_eq!(composed(back), given);
     assert!(window.tells(stream, asked()).effects.is_empty(), "once");
-    let out = window.step(key("request", 0), AnswerStep::Next, files);
+    let out = window.step(key("request", 0), Step::Next, files);
     assert!(sent(&out).is_some());
 
     // The server had it, so nothing waits.

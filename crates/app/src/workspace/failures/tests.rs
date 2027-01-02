@@ -4,7 +4,6 @@
 
 use gpui_kit::{App, Context, Entity, Modifiers, TestAppContext, VisualTestContext, Window};
 use tern_backend::{Backend, Event};
-use tern_composer_view::card::Host as _;
 use tern_connections::servers::ServerKey;
 use tern_conversation::facts::{Facts, WaitingApproval};
 use tern_core::Shell;
@@ -224,18 +223,14 @@ fn send_from(
 fn write(view: &Entity<ThreadView>, text: &str, cx: &mut VisualTestContext) {
     fill(view, text, cx);
     draw(cx);
-    cx.update(|window, cx| {
-        view.update(cx, |view, cx| {
-            view.send_clicked(Modifiers::default(), window, cx)
-        });
-    });
+    view.update(cx, |view, cx| view.send_clicked(Modifiers::default(), cx));
     cx.run_until_parked();
 }
 
 /// Has `view`'s composer hold `text` alone.
 fn fill(view: &Entity<ThreadView>, text: &str, cx: &mut VisualTestContext) {
     cx.update(|window, cx| {
-        view.update(cx, |view, cx| view.fill_draft(text.into(), window, cx));
+        view.update(cx, |view, cx| view.fill_draft(text, window, cx));
     });
 }
 

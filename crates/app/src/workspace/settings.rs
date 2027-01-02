@@ -143,9 +143,9 @@ impl Workspace {
             #[cfg(debug_assertions)]
             skills: [catalog.skills, &tern_conversation::debug_mcp::skills()].concat(),
         });
-        let view = self.stage.conversations.of(pane);
-        view.update(cx, |view, cx| {
-            view.offer_commands(catalog.unwrap_or_default(), cx)
+        let composer = self.composer(pane, cx);
+        composer.update(cx, |composer, cx| {
+            composer.offer_commands(catalog.unwrap_or_default(), cx)
         });
     }
 }

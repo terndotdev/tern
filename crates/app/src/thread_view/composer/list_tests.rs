@@ -8,10 +8,9 @@ use gpui_kit::{
 use serde_json::json;
 use tern_protocol::ids::ThreadId;
 
-use super::super::sending::testing::{Said, record};
+use super::super::testing::{Said, record};
 use super::super::{CommandCatalog, ThreadView};
 use crate::prefs::Prefs;
-use crate::state::DraftPlace;
 
 fn set_draft(
     view: &Entity<ThreadView>,
@@ -21,7 +20,7 @@ fn set_draft(
 ) {
     cx.update(|window, cx| {
         view.update(cx, |view, cx| {
-            view.held.field.update(cx, |composer, cx| {
+            view.field(cx).update(cx, |composer, cx| {
                 composer.set_value(text, window, cx);
                 composer.set_selected_range(selection, cx);
             });
@@ -32,7 +31,7 @@ fn set_draft(
 }
 
 fn draft(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> String {
-    view.read_with(cx, |view, cx| view.held.field.read(cx).value().to_string())
+    view.read_with(cx, |view, cx| view.field(cx).read(cx).value().to_string())
 }
 
 /// The texts of what was sent.
@@ -56,9 +55,8 @@ fn thread(cx: &mut TestAppContext) -> (Entity<ThreadView>, &mut VisualTestContex
     cx.update(crate::keymap::apply);
     let (view, cx) = cx.add_window_view(ThreadView::new);
     view.update(cx, |view, cx| {
-        let thread = ThreadId("list-thread".into());
-        view.open = Some(thread.clone());
-        view.leave_place(Some(DraftPlace::Thread(thread)), cx);
+        view.open = Some(ThreadId("list-thread".into()));
+        cx.notify();
     });
     let sent = Sent(record(&view, cx));
     (view, cx, sent)
@@ -66,7 +64,7 @@ fn thread(cx: &mut TestAppContext) -> (Entity<ThreadView>, &mut VisualTestContex
 
 /// Marks `text` in the composer, as an input method composing it does.
 fn compose(view: &Entity<ThreadView>, text: &str, cx: &mut VisualTestContext) {
-    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    let field = view.read_with(cx, |view, cx| view.field(cx));
     field.update_in(cx, |field, window, cx| {
         field.replace_and_mark_text_in_range(None, text, None, window, cx);
     });
@@ -76,14 +74,14 @@ fn compose(view: &Entity<ThreadView>, text: &str, cx: &mut VisualTestContext) {
 /// Puts `text` in the place of the marked text, as an input method
 /// committing it does.
 fn commit(view: &Entity<ThreadView>, text: &str, cx: &mut VisualTestContext) {
-    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    let field = view.read_with(cx, |view, cx| view.field(cx));
     field.update_in(cx, |field, window, cx| {
         field.replace_text_in_range(None, text, window, cx);
     });
 }
 
 fn marked(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Option<Range<usize>> {
-    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    let field = view.read_with(cx, |view, cx| view.field(cx));
     field.update_in(cx, |field, window, cx| field.marked_text_range(window, cx))
 }
 
@@ -105,7 +103,7 @@ enum Syllable {
 #[gpui_kit::test]
 fn one_enter_commits_hangul_and_sends_it_once(cx: &mut TestAppContext) {
     let (view, cx, sent) = thread(cx);
-    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    let field = view.read_with(cx, |view, cx| view.field(cx));
     for syllable in [
         Syllable::Marked,
         Syllable::Committed,
@@ -234,7 +232,8 @@ fn one_enter_picks_from_the_open_menu_with_marked_hangul(cx: &mut TestAppContext
             .expect("skills read as the server's"),
             ..CommandCatalog::default()
         };
-        view.offer_commands(catalog, cx);
+        view.composer
+            .update(cx, |composer, cx| composer.offer_commands(catalog, cx));
     });
     set_draft(&view, "$", 1..1, cx);
     compose(&view, "배", cx);
@@ -344,7 +343,7 @@ fn pasting_and_ordinary_newlines_keep_the_textarea_behavior(cx: &mut TestAppCont
 }
 
 fn selection(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Range<usize> {
-    view.read_with(cx, |view, cx| view.held.field.read(cx).selected_range())
+    view.read_with(cx, |view, cx| view.field(cx).read(cx).selected_range())
 }
 
 #[gpui_kit::test]
@@ -407,7 +406,7 @@ fn pasted_code_keeps_its_source_and_link_through_both_send_keys(cx: &mut TestApp
         cx.run_until_parked();
         assert_eq!(draft(&view, cx), text);
         view.read_with(cx, |view, cx| {
-            let marks = view.held.field.read(cx).decorations();
+            let marks = view.field(cx).read(cx).decorations();
             assert!(marks.iter().any(|mark| mark.style.underline.is_some()
                 && &text[mark.range.clone()] == "https://example.com"));
         });
@@ -424,8 +423,7 @@ fn pasted_code_keeps_its_source_and_link_through_both_send_keys(cx: &mut TestApp
 
 fn hidden(view: &Entity<ThreadView>, cx: &mut VisualTestContext) -> Vec<Range<usize>> {
     view.read_with(cx, |view, cx| {
-        view.held
-            .field
+        view.field(cx)
             .read(cx)
             .decorations()
             .iter()
@@ -499,7 +497,7 @@ fn composing_in_an_empty_block_tracks_the_source_caret(cx: &mut TestAppContext) 
     let start = "🐦\n```\n";
     let text = format!("{start}\n```");
     set_draft(&view, &text, start.len()..start.len(), cx);
-    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    let field = view.read_with(cx, |view, cx| view.field(cx));
     for syllable in ["ㅎ", "하", "한"] {
         field.update_in(cx, |field, window, cx| {
             field.replace_and_mark_text_in_range(None, syllable, Some(1..1), window, cx);
@@ -526,7 +524,7 @@ fn collapsed_closers_keep_body_rows_and_source_navigation(cx: &mut TestAppContex
     let draft_text = "Before\n```rust\nx\n```\nAfter\n```\n\n```\nEnd";
     let end = "Before\n```rust\nx".len();
     set_draft(&view, draft_text, end..end, cx);
-    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    let field = view.read_with(cx, |view, cx| view.field(cx));
     field.read_with(cx, |field, _| {
         let map = field.display_map();
         assert_eq!(map.display_row_count(), 7);
@@ -581,7 +579,7 @@ fn adjacent_blocks_share_one_gap_and_leave_plain_lines_unchanged(cx: &mut TestAp
     let (view, cx, _) = thread(cx);
     let text = "```\nx\n```\n```\n```\nA\nB";
     set_draft(&view, text, 4..4, cx);
-    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    let field = view.read_with(cx, |view, cx| view.field(cx));
     field.read_with(cx, |field, _| {
         let row = |n| field.row_bounds(n).unwrap();
         assert_eq!(row(0).top() - field.input_bounds().top(), px(8.));
@@ -607,7 +605,7 @@ fn padded_block_scrolls_to_the_last_line_and_clears_with_the_draft(cx: &mut Test
     cx.simulate_keystrokes(crate::keymap::primary_key!("a"));
     cx.simulate_keystrokes("right");
     assert_eq!(selection(&view, cx), end..end);
-    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    let field = view.read_with(cx, |view, cx| view.field(cx));
     field.read_with(cx, |field, _| {
         let viewport = field.input_bounds();
         assert_eq!(viewport.size.height, field.line_height().unwrap() * 10.);
@@ -637,7 +635,7 @@ fn opening_fences_reserve_three_ticks_until_edited(cx: &mut TestAppContext) {
     let (view, cx, sent) = thread(cx);
     let text = "```rust\nx\n```\n````rust\ny\n````\n`````  \trust\nz\n`````";
     set_draft(&view, text, 8..8, cx);
-    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    let field = view.read_with(cx, |view, cx| view.field(cx));
     let starts: Vec<_> = text.match_indices("rust").map(|(i, _)| i).collect();
     let label_x = |offset, cx: &mut VisualTestContext| {
         field.read_with(cx, |field, _| {
@@ -680,7 +678,7 @@ fn opening_fences_reserve_three_ticks_until_edited(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_long_language_wraps_the_same_after_short_and_long_fences(cx: &mut TestAppContext) {
     let (view, cx, _) = thread(cx);
-    let field = view.read_with(cx, |view, _| view.held.field.clone());
+    let field = view.read_with(cx, |view, cx| view.field(cx));
     let mut heights = Vec::new();
     for marker in ["```", "`````"] {
         let text = format!("{marker}{}\nx\n{marker}", "rust".repeat(50));

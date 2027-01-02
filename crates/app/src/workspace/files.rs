@@ -271,10 +271,8 @@ impl Workspace {
                 self.open_file_in_browser_tab(&path, Some(&folder), window, cx);
             }
             FilesEvent::AddToChat(path) => self
-                .stage
-                .conversations
-                .main
-                .update(cx, |view, cx| view.add_file_mention(path, window, cx)),
+                .composer(Pane::Main, cx)
+                .update(cx, |composer, cx| composer.mention_file(path, window, cx)),
         }
     }
 

@@ -1,7 +1,7 @@
 //! What a composer goes by besides what it holds: the run, the queue and the question of the
 //! conversation that it sends to.
 
-use tern_conversation_interface::QuestionKey;
+pub use tern_conversation_interface::QuestionKey;
 use tern_protocol::ids::RunId;
 use tern_protocol::thread::PromptSuggestion;
 
@@ -44,6 +44,14 @@ pub struct Question {
     /// Whether the user can go on from it, without files attached and with some.
     pub moves_on: bool,
     pub moves_on_with_files: bool,
+}
+
+/// Where the user goes from the question shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// To the next one, or after the last to send the answers.
+    Next,
+    Previous,
 }
 
 /// Whether a composer takes files now.

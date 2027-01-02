@@ -5,8 +5,7 @@ use gpui_kit::{Entity, EntityInputHandler as _, Focusable as _, Modifiers, Visua
 use serde_json::{Value, json};
 use tern_backend::{ConnectionStatus, RecordedSaid};
 use tern_composer::attachments;
-use tern_composer_view::card::Host as _;
-use tern_composer_view::intake::{self, Host as _};
+use tern_composer_view::intake;
 use tern_connections::servers::ServerKey;
 use tern_conversation_view::approvals::Host as _;
 use tern_conversation_view::question_banner::Host as _;
@@ -163,7 +162,7 @@ impl Desk<'_> {
     fn type_in(&mut self, view: &Entity<ThreadView>, text: &str) {
         self.draw();
         self.cx.update(|window, cx| {
-            let field = view.read(cx).field().clone();
+            let field = view.read(cx).field(cx);
             field.update(cx, |field, cx| {
                 let all = 0..field.value().encode_utf16().count();
                 field.replace_text_in_range(Some(all), text, window, cx);
@@ -181,9 +180,9 @@ impl Desk<'_> {
         };
         let file = self.begin_file(view, name);
         let preview = intake::preview(&bytes);
-        view.update(self.cx, |view, _| {
+        view.update(self.cx, |view, cx| {
             let read = attachments::attach(name, bytes);
-            view.attachments().finish(&file, read, preview);
+            view.with_files(cx, |files| files.finish(&file, read, preview));
         });
         self.draw();
     }
@@ -191,8 +190,7 @@ impl Desk<'_> {
     /// Attaches a file that is still read, and gives its id.
     fn begin_file(&mut self, view: &Entity<ThreadView>, name: &str) -> String {
         let begun = view.update(self.cx, |view, cx| {
-            cx.notify();
-            view.attachments().begin(name, false).id.clone()
+            view.with_files(cx, |files| files.begin(name, false).id.clone())
         });
         self.draw();
         begun
@@ -202,9 +200,7 @@ impl Desk<'_> {
     fn press(&mut self, view: &Entity<ThreadView>, alternate: bool) {
         self.draw();
         let modifiers = primary(alternate);
-        self.cx.update(|window, cx| {
-            view.update(cx, |view, cx| view.send_clicked(modifiers, window, cx));
-        });
+        view.update(self.cx, |view, cx| view.send_clicked(modifiers, cx));
         self.cx.run_until_parked();
     }
 
@@ -212,7 +208,7 @@ impl Desk<'_> {
     /// each has a preview.
     fn holds(&mut self, view: &Entity<ThreadView>) -> (String, Vec<(String, bool)>) {
         view.update(self.cx, |view, cx| {
-            let files = view.attachments().items().iter();
+            let files = view.composer().read(cx).attachments().items().iter();
             let files = files.map(|file| (file.name.clone(), file.preview.is_some()));
             let files = files.collect();
             (view.typed(cx), files)
@@ -225,7 +221,7 @@ impl Desk<'_> {
         let holds = self.holds(view);
         let shown = self
             .cx
-            .read(|cx| view.read(cx).field().read(cx).value().to_string());
+            .read(|cx| view.read(cx).field(cx).read(cx).value().to_string());
         assert_eq!(shown, holds.0, "the field shows what the composer holds");
         holds
     }
@@ -248,7 +244,7 @@ impl Desk<'_> {
 
     /// What the composer says about its files above its card.
     fn attach_error(&mut self, view: &Entity<ThreadView>) -> Option<String> {
-        view.read_with(self.cx, |view, _| view.attach_error().map(str::to_owned))
+        view.read_with(self.cx, |view, cx| view.attach_error(cx))
     }
 
     /// The messages that went to the server since the last call.

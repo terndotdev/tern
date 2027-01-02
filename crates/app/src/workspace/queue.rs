@@ -4,7 +4,6 @@
 
 use std::time::{Duration, Instant};
 
-use tern_composer::drafts::Draft;
 use tern_core::{Job, RpcError};
 use tern_git::branches::Refs;
 use tern_protocol::shell::{ArchivedShellSnapshot, GET_ARCHIVED_SHELL};
@@ -15,8 +14,8 @@ use tern_ui::Sends;
 
 use super::*;
 use crate::state::{
-    Carried, Compose, Counts, DraftChange, DraftPlace, Effect, GitChange, GitEffect, GitRequest,
-    Layer, LayerId, Open, Out, Reply, Request, Shown, WorkflowsChange,
+    Carried, Compose, Counts, DraftChange, Effect, GitChange, GitEffect, GitRequest, Layer,
+    LayerId, Open, Out, Reply, Request, Shown, WorkflowsChange,
 };
 
 #[cfg(test)]
@@ -179,7 +178,7 @@ impl Workspace {
         for (pane, talk) in [Pane::Main, Pane::Beside].into_iter().zip(talks) {
             let view = self.stage.conversations.of(pane);
             view.update(cx, |view, cx| view.follow_stream(&talk, cx));
-            self.turn_composer(pane, talk.place, cx);
+            self.turn_composer(pane, talk, cx);
         }
         for request in requests {
             self.ask(request, cx);
@@ -192,26 +191,6 @@ impl Workspace {
             moved,
             reply,
         }
-    }
-
-    /// Has the composer of `pane` be at `place`, where it holds what was typed there. What it
-    /// held until then stays where it was.
-    fn turn_composer(&mut self, pane: Pane, place: Option<DraftPlace>, cx: &mut Context<Self>) {
-        let view = self.stage.conversations.of(pane).clone();
-        let Some((from, held)) = view.update(cx, |view, cx| view.leave_place(place, cx)) else {
-            return;
-        };
-        let held = self.stage.conversations.pictures.give_draft(held);
-        let turned = Input::Talk(TalkChange::Turned { pane, from, held });
-        let out = self.state.apply(turned, cx.background_executor().now());
-        let Some(Reply::Draft(Draft { text, attachments })) = out.reply else {
-            unreachable!("a composer that goes elsewhere gets what is kept there");
-        };
-        let draft = Draft {
-            text,
-            attachments: self.stage.conversations.pictures.take_back(attachments),
-        };
-        view.update(cx, |view, cx| view.hold(draft, cx));
     }
 
     /// Lets a view send what the user asks by it: `wrap` says for whom as they do, and
@@ -542,26 +521,26 @@ impl Workspace {
             Effect::FormAnswered { form, answer } => self.stage.pages.answer_form(form, *answer),
             Effect::Save(effect) => self.follow_save(effect),
             Effect::Compose(Compose { pane, text, files }) => {
-                let conversations = &self.stage.conversations;
-                let files = files.map(|files| conversations.pictures.take_back(files));
-                let view = conversations.of(pane);
-                view.update(cx, |view, cx| view.compose(text, files, cx));
+                let pictures = &self.stage.conversations.pictures;
+                let files = files.map(|files| pictures.take_back(files));
+                let composer = self.composer(pane, cx);
+                composer.update(cx, |composer, cx| composer.compose(text, files, cx));
             }
             Effect::ComposeOver(pane, text) => {
-                let view = self.stage.conversations.of(pane);
-                view.update(cx, |view, cx| view.compose_over(text, cx));
+                let composer = self.composer(pane, cx);
+                composer.update(cx, |composer, cx| composer.compose_over(text, cx));
             }
             Effect::DraftBack(pane) => {
-                let view = self.stage.conversations.of(pane);
-                view.update(cx, |view, cx| view.draft_came(cx));
+                let composer = self.composer(pane, cx);
+                composer.update(cx, |composer, cx| composer.draft_came(cx));
             }
             Effect::EditOvertaken(pane) => {
-                let text = self.stage.conversations.of(pane).read(cx).typed(cx);
+                let text = self.composer(pane, cx).read(cx).text(cx);
                 self.take(Input::Talk(TalkChange::EditOvertaken { pane, text }), cx);
             }
             Effect::AnswerOn(pane) => self.go_on_from(pane, cx),
             Effect::AnswerCarried(pane, question, was) => {
-                let text = self.stage.conversations.of(pane).read(cx).typed(cx);
+                let text = self.composer(pane, cx).read(cx).text(cx);
                 // One that was sent left its composer empty, which takes nothing of it away.
                 if was == Carried::Typed || !text.is_empty() {
                     let stream = self.state.talk(pane).stream;
@@ -569,13 +548,13 @@ impl Workspace {
                     self.take(Input::Talk(TalkChange::Asked { stream, ask }), cx);
                 }
                 if was == Carried::Sent {
-                    let view = self.stage.conversations.of(pane);
-                    view.update(cx, |view, cx| view.answer_refused(cx));
+                    let composer = self.composer(pane, cx);
+                    composer.update(cx, |composer, cx| composer.answer_refused(cx));
                 }
             }
             Effect::AnswerRefused(pane) => {
-                let view = self.stage.conversations.of(pane);
-                view.update(cx, |view, cx| view.answer_refused(cx));
+                let composer = self.composer(pane, cx);
+                composer.update(cx, |composer, cx| composer.answer_refused(cx));
             }
             Effect::Git(effect) => match effect {
                 GitEffect::BranchMoved => self.branch_moved(cx),
@@ -605,8 +584,8 @@ impl Workspace {
         let advance = self.sending(
             |pane| pane,
             |this, pane, window, cx| {
-                let view = this.stage.conversations.of(pane);
-                view.update(cx, |view, cx| view.advance_question(window, cx));
+                let composer = this.composer(pane, cx);
+                composer.update(cx, |composer, cx| composer.advance_question(window, cx));
             },
             cx,
         );

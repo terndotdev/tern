@@ -4,6 +4,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::Paste;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{ClipboardEntry, ClipboardItem, ExternalPaths, Image, ImageFormat};
+use tern_composer::composer_attachments::ComposerAttachments;
 use tern_composer::dispatch::FollowUp;
 use tern_protocol::command::{DeliveryIntent, DispatchMode};
 use tern_protocol::shell::ShellStreamItem;
@@ -11,6 +12,7 @@ use tern_providers_interface::provider_status::CLAUDE_SDK_MISSING;
 
 use super::*;
 use crate::state::ClaudeSetupChange;
+use crate::state::TalkChange;
 
 /// A composer the user sends from.
 type Place = (&'static str, fn(&mut Desk<'_>) -> Entity<ThreadView>);
@@ -137,7 +139,9 @@ fn refused_in_scratch(cx: &mut TestAppContext) {
                 assert_eq!(desk.said(), [], "nothing goes by itself: {case}");
 
                 // Empty for the next.
-                view.update(desk.cx, |view, _| drop(view.attachments().take()));
+                view.update(desk.cx, |view, cx| {
+                    drop(view.with_files(cx, |files| files.take()))
+                });
                 desk.type_in(&view, "");
                 desk.update(|this, cx| this.dismiss_error(cx));
             }
@@ -158,10 +162,10 @@ fn once_in_scratch(cx: &mut TestAppContext) {
         let view = open(&mut desk);
         desk.type_in(&view, "Once");
         // Before anything of the first is taken in.
-        desk.cx.update(|window, cx| {
+        desk.cx.update(|_, cx| {
             view.update(cx, |view, cx| {
                 for _ in 0..2 {
-                    view.send_clicked(Modifiers::default(), window, cx);
+                    view.send_clicked(Modifiers::default(), cx);
                 }
             });
         });
@@ -182,10 +186,10 @@ fn twice_in_scratch(cx: &mut TestAppContext) {
     let mut desk = desk_of_two(cx);
     let twice = |desk: &mut Desk<'_>, view: &Entity<ThreadView>, alternate: bool| {
         let modifiers = primary(alternate);
-        desk.cx.update(|window, cx| {
+        desk.cx.update(|_, cx| {
             view.update(cx, |view, cx| {
                 for _ in 0..2 {
-                    view.send_clicked(modifiers, window, cx);
+                    view.send_clicked(modifiers, cx);
                 }
             });
         });
@@ -284,7 +288,9 @@ fn paired_again_in_scratch(cx: &mut TestAppContext) {
             desk.hears("a", [whole]);
             assert_eq!(desk.shows(&view), mine);
             desk.type_in(&view, "");
-            view.update(desk.cx, |view, _| view.attachments().take());
+            view.update(desk.cx, |view, cx| {
+                view.with_files(cx, |files| files.take())
+            });
         }
         let sent = desk.update(serve);
         desk.sent = sent;
@@ -347,9 +353,13 @@ fn read_in_scratch(cx: &mut TestAppContext) {
 
     // It is read to its end where the draft waits.
     desk.update(|this, cx| this.select(Some(id("b")), cx));
-    view.update(desk.cx, |view, cx| {
-        let read = attachments::attach("notes.md", b"# Notes".to_vec());
-        view.finish_elsewhere(&file, read, None, cx);
+    desk.update(|this, cx| {
+        let read = TalkChange::FileRead {
+            file,
+            result: attachments::attach("notes.md", b"# Notes".to_vec()),
+            preview: None,
+        };
+        this.take(Input::Talk(read), cx);
     });
     desk.update(|this, cx| this.select(Some(id("a")), cx));
     desk.press(&view, false);
@@ -564,8 +574,8 @@ fn over_in_scratch(cx: &mut TestAppContext) {
         ..Told::default()
     };
     desk.hears("a", [snapshot("a", &started)]);
-    desk.cx
-        .update(|_, cx| view.update(cx, |view, cx| view.save_queued_edit(cx)));
+    let composer = view.read_with(desk.cx, |view, _| view.composer().clone());
+    composer.update(desk.cx, |composer, cx| composer.save_edit(cx));
     assert_eq!(desk.said(), []);
     assert_eq!(desk.shows(&view).0, "Mine");
 }
@@ -628,10 +638,10 @@ fn waits_in_scratch(cx: &mut TestAppContext) {
         install(&mut desk, json!({ "phase": "idle" }));
         desk.type_in(&view, "Hello");
         desk.attach(&view, "shot.png");
-        desk.cx.update(|window, cx| {
+        desk.cx.update(|_, cx| {
             view.update(cx, |view, cx| {
                 for _ in 0..2 {
-                    view.send_clicked(Modifiers::default(), window, cx);
+                    view.send_clicked(Modifiers::default(), cx);
                 }
             });
         });
@@ -660,7 +670,9 @@ fn waits_in_scratch(cx: &mut TestAppContext) {
             assert_eq!(desk.said(), []);
             assert_eq!(desk.shows(&view), hello);
             assert!(desk.failure(&view).is_some());
-            view.update(desk.cx, |view, _| drop(view.attachments().take()));
+            view.update(desk.cx, |view, cx| {
+                drop(view.with_files(cx, |files| files.take()))
+            });
         }
     }
 }
@@ -692,7 +704,9 @@ fn all_back_in_scratch(cx: &mut TestAppContext) {
             .collect::<Vec<_>>()
     };
     let empty = |desk: &mut Desk<'_>| {
-        view.update(desk.cx, |view, _| drop(view.attachments().take()));
+        view.update(desk.cx, |view, cx| {
+            drop(view.with_files(cx, |files| files.take()))
+        });
         desk.type_in(&view, "");
     };
     // The composer is there or not, and the first to come back is not the first that was sent.
@@ -747,14 +761,15 @@ fn all_back_in_scratch(cx: &mut TestAppContext) {
     // More files than one message takes are all there, and the composer says so.
     let many = |desk: &mut Desk<'_>, text: &str| {
         desk.type_in(&view, text);
-        view.update(desk.cx, |view, _| {
+        let attach = |files: &mut ComposerAttachments<intake::Preview>| {
             for at in 0..60 {
                 let name = format!("{text}-{at}.md");
-                let file = view.attachments().begin(&name, false).id.clone();
+                let file = files.begin(&name, false).id.clone();
                 let read = attachments::attach(&name, name.clone().into());
-                view.attachments().finish(&file, read, None);
+                files.finish(&file, read, None);
             }
-        });
+        };
+        view.update(desk.cx, |view, cx| view.with_files(cx, attach));
     };
     many(&mut desk, "One");
     desk.press(&view, false);
@@ -793,7 +808,7 @@ fn edit_files_in_scratch(cx: &mut TestAppContext) {
             // The clipboard of the tests, which is not the computer's.
             desk.cx.write_to_clipboard(item.clone());
             desk.cx.update(|window, cx| {
-                view.read(cx).field().focus_handle(cx).focus(window, cx);
+                view.read(cx).field(cx).focus_handle(cx).focus(window, cx);
             });
             desk.cx.dispatch_action(Paste);
         }
@@ -804,7 +819,7 @@ fn edit_files_in_scratch(cx: &mut TestAppContext) {
             Box::new(|desk| {
                 desk.cx.update(|window, cx| {
                     view.update(cx, |view, cx| {
-                        intake::drop_files(view, &paths, window, cx);
+                        view.drop_files(&paths, window, cx);
                     });
                 });
             }),
@@ -950,9 +965,9 @@ fn meets_in_scratch(cx: &mut TestAppContext) {
         desk.type_in(&view, "And then");
         desk.draw();
         let item = serde_json::from_value(run_updated(1, "run", 1, after)).unwrap();
-        desk.cx.update(|window, cx| {
+        desk.cx.update(|_, cx| {
             view.update(cx, |view, cx| {
-                view.send_clicked(primary(false), window, cx);
+                view.send_clicked(primary(false), cx);
             });
             desk.workspace.update(cx, |this, cx| {
                 receive(this, Event::Thread(id("a"), item), cx);

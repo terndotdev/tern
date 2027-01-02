@@ -1,0 +1,154 @@
+//! How tests use the composer of a conversation, and a conversation with no window's state
+//! behind it.
+
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use gpui_kit::component::input::TextareaState;
+use tern_composer::composer_attachments::ComposerAttachments;
+use tern_composer::shown::Shown;
+use tern_composer_view::composer::Ask;
+use tern_conversation::facts::UnderWay;
+use tern_conversation::outbox::Sent;
+use tern_protocol::command::DispatchMode;
+use tern_ui::Sends;
+
+use super::*;
+
+/// What a composer sends: the text, how it goes and how many files.
+pub(super) type Said = Rc<RefCell<Vec<(String, DispatchMode, usize)>>>;
+
+/// What the user does in the composer.
+impl ThreadView {
+    pub(crate) fn field(&self, cx: &App) -> Entity<TextareaState> {
+        self.composer.read(cx).field().clone()
+    }
+
+    /// The text that the composer holds.
+    pub(crate) fn typed(&self, cx: &App) -> String {
+        self.composer.read(cx).text(cx)
+    }
+
+    /// What the empty composer says.
+    pub(crate) fn shown_placeholder(&self, cx: &App) -> SharedString {
+        let field = self.field(cx);
+        field.read(cx).presentation().placeholder().clone()
+    }
+
+    /// Why the last file was turned away.
+    pub(crate) fn attach_error(&self, cx: &App) -> Option<String> {
+        self.composer.read(cx).attach_error().map(str::to_owned)
+    }
+
+    /// Begins, ends or takes files of the composer, as reading them does.
+    pub(crate) fn with_files<R>(
+        &self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut ComposerAttachments<attach::Preview>) -> R,
+    ) -> R {
+        self.composer.update(cx, |composer, cx| {
+            cx.notify();
+            change(composer.attachments_mut())
+        })
+    }
+
+    pub(crate) fn fill_draft(&self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |composer, cx| composer.fill(text, window, cx));
+    }
+
+    pub(crate) fn send_clicked(&self, modifiers: Modifiers, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |composer, cx| composer.send_clicked(modifiers, cx));
+    }
+
+    pub(crate) fn stop(&self, cx: &mut Context<Self>) {
+        self.composer.update(cx, |composer, cx| composer.stop(cx));
+    }
+
+    pub(crate) fn advance_question(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |composer, cx| composer.advance_question(window, cx));
+    }
+
+    pub(crate) fn previous_question(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer
+            .update(cx, |composer, cx| composer.previous_question(window, cx));
+    }
+
+    pub(crate) fn drop_files(
+        &self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.composer
+            .update(cx, |composer, cx| composer.drop_files(paths, window, cx));
+    }
+}
+
+/// Has `view` show these messages as on their way to its thread.
+pub(super) fn show_sent(view: &mut ThreadView, sent: Vec<Sent>, cx: &mut Context<ThreadView>) {
+    let shown = state::ShownTalk {
+        sending: Outbox::new(sent.into_iter().map(Arc::new)),
+        ..state::ShownTalk::nothing()
+    };
+    view.show_talk(shown, Vec::new(), cx);
+}
+
+/// Has the composer of `view` go by a run that is under way, as the state says.
+pub(super) fn show_run(view: &mut ThreadView, cx: &mut Context<ThreadView>) {
+    let composer = Shown {
+        working: true,
+        under_way: Some(UnderWay { can_steer: true }),
+        ..Shown::nothing()
+    };
+    let shown = state::ShownTalk {
+        composer,
+        ..state::ShownTalk::nothing()
+    };
+    view.show_talk(shown, Vec::new(), cx);
+}
+
+/// Has the composer of `view` be on a thread, and takes what it sends, as the window does: it
+/// is empty after each.
+pub(super) fn record(view: &Entity<ThreadView>, cx: &mut gpui_kit::VisualTestContext) -> Said {
+    let said = Said::default();
+    let sent = said.clone();
+    let take = |view: &mut ThreadView,
+                (sent, ask): (Said, Ask),
+                window: &mut Window,
+                cx: &mut Context<ThreadView>| {
+        let Ask::Send { alternate, .. } = ask else {
+            return;
+        };
+        view.composer.update(cx, |composer, cx| {
+            let (held, mode) = (composer.draft(cx), composer.dispatch_mode(alternate, cx));
+            let mut files = ComposerAttachments::from_items(held.attachments);
+            let (text, files) = files.outgoing(&held.text);
+            let thread = ThreadId("thread".into());
+            let command =
+                tern_composer::command::send_message(thread, &text, !files.is_empty(), mode);
+            let Some(Command::MessageDispatch {
+                text,
+                dispatch_mode,
+                ..
+            }) = command
+            else {
+                return;
+            };
+            sent.borrow_mut().push((text, dispatch_mode, files.len()));
+            composer.compose(Some(String::new()), Some(Vec::new()), cx);
+            composer.settle(window, cx);
+        });
+    };
+    let window = cx.update(|window, _| window.window_handle());
+    view.update(cx, |view, cx| {
+        #[expect(clippy::disallowed_methods, reason = "a test has no state behind it")]
+        let to = cx.weak_entity();
+        let asks = Sends::new(to, window, move |ask| (sent.clone(), ask), take);
+        view.composer
+            .update(cx, |composer, cx| composer.turn(true, asks, cx));
+    });
+    said
+}

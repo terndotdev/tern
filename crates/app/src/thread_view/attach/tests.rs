@@ -4,7 +4,7 @@ use gpui_kit::{Context, Entity, TestAppContext, VisualTestContext};
 use tern_conversation::outbox::{Intent, LocalAttachment, Sent};
 use tern_protocol::ids::{MessageId, ThreadId};
 
-use super::super::sending::testing::show_sent;
+use super::super::testing::show_sent;
 use super::{SentImage, ThreadView};
 
 fn png() -> Vec<u8> {

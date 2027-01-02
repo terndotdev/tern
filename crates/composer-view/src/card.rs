@@ -1,9 +1,8 @@
-//! The composer: one card with the text on top and its controls along the
-//! bottom, as `docs/ui.md` describes the composer every chat app shares,
-//! with the banners it sits under, the lines above it and the `@`, `/` and
-//! `$` menu over it. The thread view keeps what is attached, the run, the
-//! question and the queue, says what the composer shows ([`Composer`]), and
-//! acts on its buttons and keys through [`Host`].
+//! How the composer is drawn: one card with the text on top and its controls
+//! along the bottom, as `docs/ui.md` describes the composer every chat app
+//! shares, with the banners it sits under, the lines above it and the `@`, `/`
+//! and `$` menu over it. What other features have of it the view that it is in
+//! gives it ([`Parts`]).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -13,15 +12,13 @@ use gpui_kit::component::input::{Escape, TextareaState};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use tern_composer::composer_attachments::ComposerAttachments;
 use tern_composer::dispatch::{DispatchMode, FollowUp};
-use tern_l10n::Locale;
 use tern_ui::look::{self, Lucide};
 
+use crate::composer::{Ask, Composer, is_alternate};
 use crate::field::{self, SuggestionKey};
-use crate::intake::Preview;
 use crate::text::{Text, t};
-use crate::{attachments, intake, links, menu};
+use crate::{attachments, links, menu};
 
 #[cfg(test)]
 mod tests;
@@ -30,53 +27,8 @@ mod tests;
 /// shortcut before the text field does.
 pub const CONTEXT: &str = "Composer";
 
-/// The view the composer shows in: it sends, stops, answers the question
-/// waiting, goes on with a held queue, saves a queued message's edit,
-/// offers a suggested prompt and opens a link in the text.
-pub trait Host: attachments::Host + menu::Host {
-    /// Puts the caret in the composer.
-    fn focus_composer(&self, window: &mut Window, cx: &mut App);
-
-    /// Stops the run under way.
-    fn stop(&mut self, cx: &mut Context<Self>);
-
-    /// Goes back to the question before the one shown.
-    fn previous_question(&mut self, window: &mut Window, cx: &mut Context<Self>);
-
-    /// Moves on to the next question, or sends the answers after the last.
-    fn advance_question(&mut self, window: &mut Window, cx: &mut Context<Self>);
-
-    /// Goes on with the queue a stop held.
-    fn resume_queue(&mut self, cx: &mut Context<Self>);
-
-    /// Saves the edit of the queued message in the composer.
-    fn save_queued_edit(&mut self, cx: &mut Context<Self>);
-
-    /// Sends what the composer holds, as a click on the send button with
-    /// `modifiers` held does.
-    fn send_clicked(&mut self, modifiers: Modifiers, window: &mut Window, cx: &mut Context<Self>);
-
-    /// Whether a newline at the end of a Markdown list item goes on with the
-    /// list, as the setting says.
-    fn continues_lists(cx: &App) -> bool;
-
-    /// The suggested prompt offered now, if one is.
-    fn suggestion(&self, cx: &App) -> Option<String>;
-
-    /// Puts the suggested prompt offered now away.
-    fn dismiss_suggestion(&mut self, cx: &mut Context<Self>);
-
-    /// Takes Escape once the menu, the suggestion and the text had it.
-    fn escape_stops(&mut self, action: &Escape, window: &mut Window, cx: &mut Context<Self>);
-
-    /// Opens `href`, a link ⌘-clicked in the text. `other_way` is a
-    /// ⌘⇧-click, which opens a web page the other way from the user's
-    /// choice.
-    fn open_link(href: &str, other_way: bool, window: &mut Window, cx: &mut App);
-}
-
 /// The button at the end of the card's controls.
-pub enum SendButton {
+pub(crate) enum SendButton {
     /// While a question waits: back, next or submit with `label`, and stop
     /// while the run goes.
     Question {
@@ -104,7 +56,7 @@ pub enum SendButton {
 }
 
 /// What the send button goes by while no question waits.
-pub struct Sending {
+pub(crate) struct Sending {
     /// Whether nothing is typed or attached.
     pub empty: bool,
     /// Whether a run goes.
@@ -119,7 +71,7 @@ pub struct Sending {
 }
 
 /// How a message sent now meets the run under way.
-pub struct Follow {
+pub(crate) struct Follow {
     /// What a click does, with the modifiers held now.
     pub mode: DispatchMode,
     /// What a click with the modifier held does, or `None` while the run
@@ -132,7 +84,7 @@ pub struct Follow {
 impl SendButton {
     /// The button while no question waits. `follow` says how a message meets
     /// the run under way, if one is, and is asked only when the button sends.
-    pub fn for_message(
+    pub(crate) fn for_message(
         sending: Sending,
         follow: impl FnOnce() -> Option<Follow>,
         t: &Text,
@@ -177,35 +129,36 @@ impl SendButton {
     }
 }
 
-/// What the composer shows.
-pub struct Composer<'a> {
-    /// Whether the pointer is over a link in the text while ⌘ is held.
-    pub link_hover: Rc<Cell<bool>>,
-    /// Whether there is a thread or a new thread to attach to.
-    pub somewhere: bool,
-    /// Whether a stop is on its way.
-    pub stopping: bool,
-    pub send: SendButton,
-    /// What is attached, at the top of the card and as chips in the text.
-    pub attachments: &'a ComposerAttachments<Preview>,
-    /// The language sizes are written in.
-    pub locale: Locale,
+/// What other features and the conversation have of a composer, as it is drawn.
+pub struct Parts {
     /// The permission mode, on the left of the controls.
     pub mode: Option<AnyElement>,
     /// The model and its effort, on the right.
     pub model: Option<AnyElement>,
+    /// Why the provider the composer sends to cannot run, above the card.
+    pub notice: Option<AnyElement>,
     /// The usage limit's banner the card sits under.
     pub limit_banner: Option<AnyElement>,
     /// The question waiting, in a banner the card sits over.
     pub question_banner: Option<AnyElement>,
-    /// Where the composer and what shows above it are, which the floating
-    /// player keeps clear of.
-    pub bounds: Rc<Cell<Bounds<Pixels>>>,
-    /// Why the provider the composer sends to cannot run, above the card.
-    pub notice: Option<AnyElement>,
+    /// What is said of that question.
+    pub question: Option<QuestionWords>,
+    /// What became of the edit of a queued message.
     pub queue_notice: Option<SharedString>,
-    pub attach_error: Option<SharedString>,
-    pub command_error: Option<Failure>,
+    pub failure: Option<Failure>,
+    pub gallery: attachments::Gallery,
+    /// Whether something over the conversation, such as find, closes by Escape before a run
+    /// stops by it.
+    pub leaves_escape: bool,
+}
+
+/// What the composer says while a question waits for its answer there.
+pub struct QuestionWords {
+    pub placeholder: &'static str,
+    /// The button back to the question before.
+    pub previous: &'static str,
+    /// The button on to the next one, or that sends the answers.
+    pub next: &'static str,
 }
 
 /// Something that failed, above the card.
@@ -217,9 +170,9 @@ pub struct Failure {
 }
 
 /// The button that stops the run under way.
-fn stop_button<V: Host>(stopping: bool, cx: &mut Context<V>) -> Button {
+fn stop_button(stopping: bool, cx: &mut Context<Composer>) -> Button {
     look::stop_button("stop", t(cx).stop, stopping, cx)
-        .on_click(cx.listener(|this: &mut V, _, _, cx| this.stop(cx)))
+        .on_click(cx.listener(|composer, _, _, cx| composer.stop(cx)))
 }
 
 /// Over the composer's text, the hand the pointer shows on a link
@@ -240,58 +193,141 @@ fn link_pointer(field: Entity<TextareaState>, hover: Rc<Cell<bool>>) -> impl Int
     .inset_0()
 }
 
-/// Takes the suggested prompt with Right Arrow, or puts it away with Escape,
-/// before the text field sees the key.
-fn suggestion_key<V: Host>(
-    view: &mut V,
-    field: &Entity<TextareaState>,
-    event: &KeyDownEvent,
-    window: &mut Window,
-    cx: &mut Context<V>,
-) {
-    let Some(key) = SuggestionKey::of(&event.keystroke) else {
-        return;
-    };
-    let Some(suggestion) = view.suggestion(cx) else {
-        return;
-    };
-    match key {
-        SuggestionKey::Take => field::take_suggestion(field, suggestion, window, cx),
-        SuggestionKey::Dismiss => view.dismiss_suggestion(cx),
+impl Composer {
+    /// Takes the suggested prompt with Right Arrow, or puts it away with Escape,
+    /// before the text field sees the key.
+    fn suggestion_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = SuggestionKey::of(&event.keystroke) else {
+            return;
+        };
+        let Some(suggestion) = self.suggestion(cx) else {
+            return;
+        };
+        match key {
+            SuggestionKey::Take => {
+                let text = suggestion.text.clone();
+                field::take_suggestion(&self.held.field, text, window, cx)
+            }
+            SuggestionKey::Dismiss => self.dismiss_suggestion(cx),
+        }
+        cx.stop_propagation();
+        cx.notify();
     }
-    cx.stop_propagation();
-    cx.notify();
-}
 
-/// The composer of `view`, with what shows above it. `keys` adds the view's
-/// own keys to the column.
-pub fn composer<V: Host>(
-    view: &V,
-    composer: Composer,
-    keys: impl FnOnce(Div, &mut Context<V>) -> Div,
-    window: &Window,
-    cx: &mut Context<V>,
-) -> Div {
-    let composer_t = t(cx);
-    let field = view.field().clone();
-    let focused = field.read(cx).focus_handle(cx).is_focused(window);
-    let attachments = attachments::strip(composer.attachments.items(), composer.locale, cx);
-    let (text, code_background) = field::render(&field, composer.attachments, composer.locale, cx);
-    let menu = menu::render(view, window, cx);
-    // The keys that take or put away the suggested prompt, which the
-    // placeholder shows, in the controls row's free room.
-    let suggestion_keys = view.suggestion(cx).is_some().then(|| {
-        div()
-            .min_w_0()
-            .truncate()
-            .px_1()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(composer_t.suggestion_keys)
-    });
-    let stopping = composer.stopping;
-    let send =
-        match composer.send {
+    /// Stops the run going with Escape, as the stop button does, once the `@` and `/` menu,
+    /// the suggestion and the text field have had it.
+    fn escape_stops(&mut self, leaves: bool, cx: &mut Context<Self>) {
+        if !leaves && self.shown.working && !self.shown.stopping {
+            self.stop(cx);
+        } else {
+            cx.propagate();
+        }
+    }
+
+    /// Shows the suggested prompt as the placeholder while one is offered, as
+    /// upstream's composer does, so offering it or putting it away never moves
+    /// anything. The placeholder shows only while the composer is empty, which is
+    /// when the suggestion is offered.
+    fn sync_placeholder(
+        &self,
+        question: Option<&QuestionWords>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let t = t(cx);
+        let suggestion = self.shown.suggestion.as_ref();
+        let suggestion = suggestion.filter(|_| self.held.attachments.is_empty());
+        let placeholder: SharedString = match (question, suggestion) {
+            // While a question waits, the composer takes the typed answer.
+            (Some(words), _) => words.placeholder.into(),
+            // Sending declines the approvals, as upstream's composer says.
+            (None, _) if self.shown.declines => t.decline_and_redirect.into(),
+            (None, Some(suggestion)) => suggestion.text.clone().into(),
+            (None, None) => t.composer_placeholder.into(),
+        };
+        self.held.field.update(cx, |field, cx| {
+            if *field.presentation().placeholder() != placeholder {
+                field.set_placeholder(placeholder, window, cx);
+            }
+        });
+    }
+
+    /// The button at the end of its controls.
+    fn send_button(&self, words: Option<&QuestionWords>, window: &Window, cx: &App) -> SendButton {
+        let shown = &self.shown;
+        if let (Some(words), Some(question)) = (words, &shown.question) {
+            // While a question waits, the button moves on to the next one or
+            // sends the answers, with a way back, as upstream's.
+            return SendButton::Question {
+                previous: question.has_previous,
+                previous_label: words.previous,
+                label: words.next,
+                responding: question.responding,
+                can_advance: question.can_advance(&self.held.attachments),
+                working: shown.working,
+            };
+        }
+        let text = self.held.field.read(cx).value();
+        let empty = text.trim().is_empty() && self.held.attachments.is_empty();
+        let sending = Sending {
+            empty,
+            working: shown.working,
+            resumes: empty && shown.resumes,
+            editing: shown.editing.is_some(),
+            ready: self.is_somewhere() && !self.held.attachments.preparing(),
+        };
+        let follow = || {
+            let run = shown.under_way?;
+            let settings = (self.uses.settings)(cx);
+            Some(Follow {
+                mode: self.dispatch_mode(is_alternate(window.modifiers()), cx),
+                alternate: run.can_steer.then(|| settings.follow_up.alternate()),
+                shortcut: settings.alternate_keys,
+            })
+        };
+        SendButton::for_message(sending, follow, t(cx))
+    }
+
+    /// The composer with what shows above it. `keys` adds the app's own keys to the column.
+    pub fn render(
+        &mut self,
+        parts: Parts,
+        keys: impl FnOnce(Div) -> Div,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        if self.held.history.is_open() && self.shown.question.is_some() {
+            self.held.end_browsing();
+        }
+        self.held.show_waiting(window, cx);
+        menu::sync(self, window, cx);
+        self.sync_placeholder(parts.question.as_ref(), window, cx);
+        let composer_t = t(cx);
+        let locale = tern_ui::text::locale(cx);
+        let field = self.held.field.clone();
+        let focused = self.is_focused(window, cx);
+        let files = &self.held.attachments;
+        let attachments = attachments::strip(files.items(), parts.gallery, locale, cx);
+        let (text, code_background) = field::render(&field, files, locale, cx);
+        let menu = menu::render(self, window, cx);
+        // The keys that take or put away the suggested prompt, which the
+        // placeholder shows, in the controls row's free room.
+        let suggestion_keys = self.suggestion(cx).is_some().then(|| {
+            div()
+                .min_w_0()
+                .truncate()
+                .px_1()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(composer_t.suggestion_keys)
+        });
+        let stopping = self.shown.stopping;
+        let send = match self.send_button(parts.question.as_ref(), window, cx) {
             SendButton::Question {
                 previous,
                 previous_label,
@@ -309,8 +345,8 @@ pub fn composer<V: Host>(
                             .small()
                             .label(previous_label)
                             .disabled(responding)
-                            .on_click(cx.listener(|this: &mut V, _, window, cx| {
-                                this.previous_question(window, cx)
+                            .on_click(cx.listener(|composer, _, window, cx| {
+                                composer.previous_question(window, cx)
                             })),
                     )
                 })
@@ -323,8 +359,8 @@ pub fn composer<V: Host>(
                         .rounded(ButtonRounded::Size(px(14.)))
                         .label(label)
                         .disabled(responding || !can_advance)
-                        .on_click(cx.listener(|this: &mut V, _, window, cx| {
-                            this.advance_question(window, cx)
+                        .on_click(cx.listener(|composer, _, window, cx| {
+                            composer.advance_question(window, cx)
                         })),
                 )
                 .when(working, |this| this.child(stop_button(stopping, cx)))
@@ -334,7 +370,7 @@ pub fn composer<V: Host>(
                 .primary()
                 .icon(Icon::new(Lucide::Play).size_4())
                 .tooltip(composer_t.resume_thread)
-                .on_click(cx.listener(|this: &mut V, _, _, cx| this.resume_queue(cx)))
+                .on_click(cx.listener(|composer, _, _, cx| composer.ask(Ask::Resume, cx)))
                 .size_8()
                 .rounded(ButtonRounded::Size(px(16.)))
                 .into_any_element(),
@@ -342,7 +378,7 @@ pub fn composer<V: Host>(
                 .primary()
                 .icon(Icon::new(Lucide::Check).size_4())
                 .tooltip(composer_t.update_queued_message)
-                .on_click(cx.listener(|this: &mut V, _, _, cx| this.save_queued_edit(cx)))
+                .on_click(cx.listener(|composer, _, _, cx| composer.save_edit(cx)))
                 .size_8()
                 .rounded(ButtonRounded::Size(px(16.)))
                 .into_any_element(),
@@ -364,180 +400,189 @@ pub fn composer<V: Host>(
                 .primary()
                 .icon(Icon::new(icon).size_4())
                 .tooltip(tooltip)
-                .on_click(cx.listener(|this: &mut V, event: &ClickEvent, window, cx| {
-                    this.send_clicked(event.modifiers(), window, cx)
+                .on_click(cx.listener(|composer, event: &ClickEvent, _, cx| {
+                    composer.send_clicked(event.modifiers(), cx)
                 }))
                 .size_8()
                 .rounded(ButtonRounded::Size(px(16.)))
                 .into_any_element(),
         };
-    let theme = cx.theme();
-    let card = v_flex()
-        .id("composer")
-        .w_full()
-        .p_1p5()
-        .gap_1()
-        .rounded(px(look::RADIUS_COMPOSER))
-        .border_1()
-        .border_color(if focused { theme.ring } else { theme.input })
-        .bg(if theme.is_dark() {
-            theme.popover
-        } else {
-            theme.background
-        })
-        .when(!theme.is_dark(), |this| this.shadow_sm())
-        .cursor_text()
-        // A click on the card's empty room puts the caret in the text.
-        .on_click(cx.listener(|this: &mut V, _, window, cx| {
-            this.focus_composer(window, cx);
-        }))
-        .children(attachments)
-        .child(
-            // The text starts where the + icon below starts.
-            div()
-                .key_context(CONTEXT)
-                .capture_action({
-                    let field = field.clone();
-                    move |action, window, cx| {
-                        if field::markdown_newline(
-                            &field,
-                            action,
-                            V::continues_lists(cx),
-                            window,
-                            cx,
-                        ) {
-                            cx.stop_propagation();
-                        }
-                    }
-                })
-                .relative()
-                .ml(px(-4.5))
-                .pt_1()
-                // ⌘-click opens a link in the text, before the
-                // text places the caret, and ⌘⇧-click opens it the
-                // other way; any other click edits.
-                .capture_any_mouse_down({
-                    let field = field.clone();
-                    move |event, window, cx| {
-                        if event.button != MouseButton::Left || !event.modifiers.secondary(cx) {
-                            return;
-                        }
-                        let Some(href) = links::link_under(field.read(cx), event.position) else {
-                            return;
-                        };
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        V::open_link(&href, event.modifiers.shift, window, cx);
-                    }
-                })
-                .on_mouse_move({
-                    let (field, hover) = (field.clone(), composer.link_hover.clone());
-                    cx.listener(move |_, event: &MouseMoveEvent, _, cx| {
-                        let over = event.modifiers.secondary(cx)
-                            && links::link_under(field.read(cx), event.position).is_some();
-                        if over != hover.get() {
-                            cx.notify();
+        let theme = cx.theme();
+        let card = v_flex()
+            .id("composer")
+            .w_full()
+            .p_1p5()
+            .gap_1()
+            .rounded(px(look::RADIUS_COMPOSER))
+            .border_1()
+            .border_color(if focused { theme.ring } else { theme.input })
+            .bg(if theme.is_dark() {
+                theme.popover
+            } else {
+                theme.background
+            })
+            .when(!theme.is_dark(), |this| this.shadow_sm())
+            .cursor_text()
+            // A click on the card's empty room puts the caret in the text.
+            .on_click(cx.listener(|composer, _, window, cx| {
+                composer.focus(window, cx);
+            }))
+            .children(attachments)
+            .child(
+                // The text starts where the + icon below starts.
+                div()
+                    .key_context(CONTEXT)
+                    .capture_action({
+                        let (field, settings) = (field.clone(), self.uses.settings);
+                        move |action, window, cx| {
+                            if field::markdown_newline(
+                                &field,
+                                action,
+                                settings(cx).continues_lists,
+                                window,
+                                cx,
+                            ) {
+                                cx.stop_propagation();
+                            }
                         }
                     })
-                })
-                .children(code_background)
-                .child(text)
-                .child(link_pointer(field.clone(), composer.link_hover)),
-        )
-        .child(
-            h_flex()
-                .gap_1()
-                .cursor_default()
-                .child(
-                    look::icon_button("attach", Lucide::Plus, composer_t.attach_tooltip)
-                        .disabled(!composer.somewhere)
-                        .on_click(cx.listener(|this: &mut V, _, window, cx| {
-                            intake::pick(this, window, cx)
-                        })),
-                )
-                .children(composer.mode)
-                .child(
-                    h_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .justify_end()
-                        .children(suggestion_keys),
-                )
-                .children(composer.model)
-                .child(send),
-        );
-    let card = attachments::drop_highlight(card, cx);
-    let card = div().relative().child(card).children(menu);
-    // A question waiting shows in a banner the card sits over.
-    let card = v_flex()
-        .children(composer.limit_banner)
-        .children(composer.question_banner)
-        .child(card);
-    // The composer with what shows above it, such as approvals and
-    // notices, which the floating player keeps clear of.
-    let bounds = composer.bounds;
-    let column = v_flex()
-        .relative()
-        .child(
-            canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {})
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-        )
-        .flex_none()
-        .gap_2()
-        .pt_2()
-        .pb_4()
-        .capture_key_down(cx.listener(move |view, event, window, cx| {
-            suggestion_key(view, &field, event, window, cx)
-        }))
-        .on_action(cx.listener(V::escape_stops));
-    menu::keys(keys(column, cx), cx)
-        .children(composer.notice)
-        .when_some(composer.queue_notice, |this, notice| {
-            this.child(
-                h_flex()
-                    .gap_1p5()
-                    .px_1()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(Icon::new(Lucide::Info).size_3p5().flex_none())
-                    .child(div().flex_1().min_w_0().child(notice)),
+                    .relative()
+                    .ml(px(-4.5))
+                    .pt_1()
+                    // ⌘-click opens a link in the text, before the
+                    // text places the caret, and ⌘⇧-click opens it the
+                    // other way; any other click edits.
+                    .capture_any_mouse_down({
+                        let (field, open_link) = (field.clone(), self.uses.open_link);
+                        move |event, window, cx| {
+                            if event.button != MouseButton::Left || !event.modifiers.secondary(cx) {
+                                return;
+                            }
+                            let Some(href) = links::link_under(field.read(cx), event.position)
+                            else {
+                                return;
+                            };
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            open_link(&href, event.modifiers.shift, window, cx);
+                        }
+                    })
+                    .on_mouse_move({
+                        let (field, hover) = (field.clone(), self.link_hover.clone());
+                        cx.listener(move |_, event: &MouseMoveEvent, _, cx| {
+                            let over = event.modifiers.secondary(cx)
+                                && links::link_under(field.read(cx), event.position).is_some();
+                            if over != hover.get() {
+                                cx.notify();
+                            }
+                        })
+                    })
+                    .children(code_background)
+                    .child(text)
+                    .child(link_pointer(field.clone(), self.link_hover.clone())),
             )
-        })
-        .when_some(composer.attach_error, |this, reason| {
-            this.child(
+            .child(
                 h_flex()
+                    .gap_1()
+                    .cursor_default()
+                    .child(
+                        look::icon_button("attach", Lucide::Plus, composer_t.attach_tooltip)
+                            .disabled(!self.is_somewhere())
+                            .on_click(cx.listener(|composer, _, window, cx| {
+                                composer.pick_files(window, cx)
+                            })),
+                    )
+                    .children(parts.mode)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .justify_end()
+                            .children(suggestion_keys),
+                    )
+                    .children(parts.model)
+                    .child(send),
+            );
+        let card = attachments::drop_highlight(card, cx);
+        let card = div().relative().child(card).children(menu);
+        // A question waiting shows in a banner the card sits over.
+        let card = v_flex()
+            .children(parts.limit_banner)
+            .children(parts.question_banner)
+            .child(card);
+        // The composer with what shows above it, such as approvals and
+        // notices, which the floating player keeps clear of.
+        let bounds = self.bounds.clone();
+        let leaves_escape = parts.leaves_escape;
+        let column =
+            v_flex()
+                .relative()
+                .child(
+                    canvas(move |area, _, _| bounds.set(area), |_, _, _, _| {})
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                )
+                .flex_none()
+                .gap_2()
+                .pt_2()
+                .pb_4()
+                .capture_key_down(cx.listener(|composer, event, window, cx| {
+                    composer.suggestion_key(event, window, cx)
+                }))
+                .on_action(cx.listener(move |composer, _: &Escape, _, cx| {
+                    composer.escape_stops(leaves_escape, cx)
+                }))
+                .capture_action(cx.listener(Self::composition_enter))
+                // The send button previews what a modified click does.
+                .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()));
+        menu::keys(keys(column), cx)
+            .children(parts.notice)
+            .when_some(parts.queue_notice, |this, notice| {
+                this.child(
+                    h_flex()
+                        .gap_1p5()
+                        .px_1()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(Icon::new(Lucide::Info).size_3p5().flex_none())
+                        .child(div().flex_1().min_w_0().child(notice)),
+                )
+            })
+            .when_some(self.attach_error.clone(), |this, reason| {
+                this.child(
+                    h_flex()
+                        .gap_1p5()
+                        .px_1()
+                        .text_xs()
+                        .text_color(cx.theme().danger)
+                        .child(Icon::new(Lucide::CircleAlert).size_3p5().flex_none())
+                        .child(div().flex_1().min_w_0().child(reason)),
+                )
+            })
+            .when_some(parts.failure, |this, failure| {
+                let row = h_flex()
                     .gap_1p5()
                     .px_1()
                     .text_xs()
                     .text_color(cx.theme().danger)
-                    .child(Icon::new(Lucide::CircleAlert).size_3p5().flex_none())
-                    .child(div().flex_1().min_w_0().child(reason)),
-            )
-        })
-        .when_some(composer.command_error, |this, failure| {
-            let row = h_flex()
-                .gap_1p5()
-                .px_1()
-                .text_xs()
-                .text_color(cx.theme().danger)
-                .child(Icon::new(Lucide::CircleAlert).size_3p5().flex_none());
-            // A long reason wraps.
-            this.child(match failure.action {
-                None => row.child(div().flex_1().min_w_0().child(failure.says)),
-                Some(action) => {
-                    let lines = failure.says.lines().map(str::to_owned);
-                    let text = h_flex()
-                        .flex_wrap()
-                        .min_w_0()
-                        .gap_x_1()
-                        .children(lines.map(|line| div().min_w_0().child(line)));
-                    row.child(text)
-                        .child(div().flex_none().ml_0p5().child(action))
-                }
+                    .child(Icon::new(Lucide::CircleAlert).size_3p5().flex_none());
+                // A long reason wraps.
+                this.child(match failure.action {
+                    None => row.child(div().flex_1().min_w_0().child(failure.says)),
+                    Some(action) => {
+                        let lines = failure.says.lines().map(str::to_owned);
+                        let text = h_flex()
+                            .flex_wrap()
+                            .min_w_0()
+                            .gap_x_1()
+                            .children(lines.map(|line| div().min_w_0().child(line)));
+                        row.child(text)
+                            .child(div().flex_none().ml_0p5().child(action))
+                    }
+                })
             })
-        })
-        .child(card)
+            .child(card)
+    }
 }

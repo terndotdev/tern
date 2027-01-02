@@ -6,9 +6,8 @@ use serde_json::{Value, json};
 use tern_protocol::ids::ThreadId;
 use tern_protocol::thread::ThreadStreamItem;
 
-use super::super::sending::testing::{record, show_run};
+use super::super::testing::{record, show_run};
 use super::{Row, ThreadView};
-use crate::state::DraftPlace;
 
 fn history(count: usize) -> Vec<Value> {
     (0..count)
@@ -101,7 +100,7 @@ fn long_queued_rows_follow_the_tail_and_leave_room_to_read_history(cx: &mut Test
     // history, without turning tail-following back on.
     view.update_in(cx, |view, window, cx| {
         view.edit_last_queued(&crate::EditQueued, window, cx);
-        assert!(view.held.field.focus_handle(cx).is_focused(window));
+        assert!(view.field(cx).focus_handle(cx).is_focused(window));
     });
     cx.run_until_parked();
     scroller.read_with(cx, |state, _| {
@@ -126,14 +125,12 @@ fn alternate_send_takes_marked_hangul_and_confirms_other_marked_text(cx: &mut Te
     });
     view.update(cx, |view, cx| {
         show_run(view, cx);
-        let place = DraftPlace::Thread(ThreadId("thread".into()));
-        view.leave_place(Some(place), cx);
     });
     let sent = record(&view, cx);
     let compose = |text: &str, cx: &mut VisualTestContext| {
         view.update_in(cx, |view, window, cx| {
             view.focus_composer(window, cx);
-            view.held.field.update(cx, |composer, cx| {
+            view.field(cx).update(cx, |composer, cx| {
                 composer.replace_and_mark_text_in_range(None, text, None, window, cx);
             });
         });
@@ -141,7 +138,7 @@ fn alternate_send_takes_marked_hangul_and_confirms_other_marked_text(cx: &mut Te
     };
     let press = |cx: &mut VisualTestContext| {
         cx.simulate_keystrokes(crate::keymap::primary_key!("enter"));
-        view.read_with(cx, |view, cx| view.held.field.read(cx).value().to_string())
+        view.read_with(cx, |view, cx| view.field(cx).read(cx).value().to_string())
     };
     let queued = |text: &str| [(text.to_owned(), DispatchMode::QueueAfterActive, 0)];
 
@@ -157,11 +154,12 @@ fn alternate_send_takes_marked_hangul_and_confirms_other_marked_text(cx: &mut Te
 
     // Composed over the chip of a file, it leaves the file behind.
     view.update_in(cx, |view, window, cx| {
-        let attached = &mut view.held.attachments;
-        let id = attached.begin("notes.md", true).id.clone();
-        attached.finish(&id, attachments::attach("notes.md", b"# hi".to_vec()), None);
-        let chip = attached.items()[0].chip();
-        view.held.field.update(cx, |composer, cx| {
+        let chip = view.with_files(cx, |attached| {
+            let id = attached.begin("notes.md", true).id.clone();
+            attached.finish(&id, attachments::attach("notes.md", b"# hi".to_vec()), None);
+            attached.items()[0].chip()
+        });
+        view.field(cx).update(cx, |composer, cx| {
             composer.set_value(chip.clone(), window, cx);
             composer.set_selected_range(0..chip.len(), cx);
         });
@@ -217,8 +215,6 @@ fn reassigning_alternate_send_frees_the_secondary_enter(cx: &mut TestAppContext)
     let (view, cx) = thread(cx, Vec::new(), 1);
     view.update(cx, |view, cx| {
         show_run(view, cx);
-        let place = DraftPlace::Thread(ThreadId("thread".into()));
-        view.leave_place(Some(place), cx);
     });
     let sent = record(&view, cx);
     let modes = || {
@@ -250,14 +246,13 @@ fn reassigning_alternate_send_frees_the_secondary_enter(cx: &mut TestAppContext)
         });
         view.update_in(cx, |view, window, cx| {
             view.focus_composer(window, cx);
-            view.held
-                .field
+            view.field(cx)
                 .update(cx, |editor, cx| editor.set_value("draft", window, cx));
         });
         cx.run_until_parked();
         cx.simulate_keystrokes("shift-enter");
         view.read_with(cx, |view, cx| {
-            assert!(view.held.field.read(cx).value().to_string().contains('\n'));
+            assert!(view.field(cx).read(cx).value().to_string().contains('\n'));
         });
         assert!(sent.borrow().is_empty());
 
@@ -271,8 +266,7 @@ fn reassigning_alternate_send_frees_the_secondary_enter(cx: &mut TestAppContext)
         assert_eq!(other_action.get(), i32::from(other_binding));
         view.read_with(cx, |view, cx| {
             assert!(
-                view.held
-                    .field
+                view.field(cx)
                     .read(cx)
                     .value()
                     .to_string()
