@@ -1,3 +1,4 @@
+import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ConnectionError, checkVersion } from "./auth";
 import { ORCHESTRATION_PROTOCOL_VERSION } from "./protocol/generated";
@@ -8,6 +9,7 @@ class TestSocket {
 	readyState = 1;
 	onopen?: () => void;
 	onclose?: () => void;
+	onmessage?: (event: { data: string | ArrayBuffer }) => void;
 	send = vi.fn();
 	close = vi.fn(() => this.onclose?.());
 }
@@ -81,6 +83,64 @@ test("reconnects with a fresh ticket and a typed shell subscription", async () =
 	} finally {
 		client.stop();
 	}
+});
+
+const chunk = (value: unknown) =>
+	JSON.stringify({ _tag: "Chunk", requestId: "1", values: [value] });
+
+/** A client that follows one stream, its socket, and what it got. */
+async function following() {
+	const socket = new TestSocket();
+	const items: unknown[] = [];
+	const urls: URL[] = [];
+	const client = new ReconnectingRpc(
+		async () => new URL("ws://localhost/ws?wsTicket=ticket"),
+		vi.fn(),
+		(rpc) => {
+			rpc.subscribe(
+				shellMethod,
+				fullShell,
+				(item) => items.push(item),
+				vi.fn(),
+			);
+		},
+		(url) => {
+			urls.push(url);
+			return socket as unknown as WebSocket;
+		},
+	);
+	await vi.waitFor(() => expect(urls).toHaveLength(1));
+	socket.onopen?.();
+	const receive = (data: string | ArrayBuffer) => socket.onmessage?.({ data });
+	return { client, socket, items, receive, url: urls[0] };
+}
+
+test("reads compressed messages in the order they came among others", async () => {
+	const { client, items, receive, url } = await following();
+	expect(url.search).toBe("?wsTicket=ticket&compression=gzip");
+	receive(chunk("first"));
+	receive(new Uint8Array(gzipSync(chunk("스레드".repeat(9999)))).buffer);
+	receive(chunk("third"));
+	receive(new Uint8Array(gzipSync(chunk("fourth"))).buffer);
+	await vi.waitFor(() => expect(items).toHaveLength(4));
+	receive(chunk("last"));
+	expect(items).toEqual([
+		"first",
+		"스레드".repeat(9999),
+		"third",
+		"fourth",
+		"last",
+	]);
+	client.stop();
+});
+
+test("a compressed message that cannot be read ends the connection", async () => {
+	const { client, socket, items, receive } = await following();
+	receive(new Uint8Array([1, 2, 3]).buffer);
+	receive(chunk("after it"));
+	await vi.waitFor(() => expect(socket.close).toHaveBeenCalled());
+	expect(items).toEqual([]);
+	client.stop();
 });
 
 test("stopping during ticket refresh prevents a delayed connection", async () => {
