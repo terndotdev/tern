@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use serde_json::{Value, json};
-use tern_protocol::project::ENSURE_SCRATCH;
+use tern_protocol::project::{CREATE_FROM_THREAD, ENSURE_SCRATCH};
 use tern_protocol::server::SUBSCRIBE_SERVER_CONFIG;
 use tern_server::own::Own;
 use tern_server::own::access::{Client, Issue, SESSION_TTL_MS};
@@ -332,7 +332,8 @@ async fn a_home_folder_in_a_repository_offers_no_threads_without_a_project() -> 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_turn_without_a_project_is_told_what_its_folder_is() -> TestResult {
+async fn turning_a_scratch_thread_into_a_project_over_ws_stops_scratch_instructions() -> TestResult
+{
     let dir = tempfile::tempdir()?;
     let root = tern_server_files::canonicalize(dir.path())?;
     let (base, home) = (root.join("own"), root.join("home"));
@@ -345,7 +346,7 @@ async fn a_turn_without_a_project_is_told_what_its_folder_is() -> TestResult {
     let mut operate = session(&own, port, &["orchestration:operate"]).await?;
     let ensured = call(&mut operate, 1, ENSURE_SCRATCH, &json!({})).await?;
     let no_project_id = ensured["value"]["projectId"].clone();
-    let mut launch_input = launch("l-told", json!({ "type": "root" }));
+    let mut launch_input = launch("l-promote", json!({ "type": "root" }));
     launch_input["projectId"] = no_project_id;
     let launched = call(&mut operate, 2, "orchestration.launchThread", &launch_input).await?;
     let thread_id = launched["value"]["threadId"]
@@ -353,6 +354,7 @@ async fn a_turn_without_a_project_is_told_what_its_folder_is() -> TestResult {
         .ok_or("no thread id")?
         .to_owned();
 
+    // First turn while in the No project carries `runtimePolicy.scratch = true`.
     let started = call(
         &mut operate,
         3,
@@ -361,10 +363,78 @@ async fn a_turn_without_a_project_is_told_what_its_folder_is() -> TestResult {
     )
     .await?;
     assert_eq!(started["_tag"], "Success", "{started}");
-    let turn = tokio::time::timeout(PATIENCE, turns.recv())
+    let first_turn = tokio::time::timeout(PATIENCE, turns.recv())
         .await?
-        .ok_or("turn never arrived")?;
-    assert_eq!(turn.input["runtimePolicy"]["scratch"], json!(true));
-    turn.finish("completed").await?;
+        .ok_or("first turn never arrived")?;
+    assert_eq!(first_turn.input["runtimePolicy"]["scratch"], json!(true));
+    first_turn.finish("completed").await?;
+    // Wait until the run is settled so promotion sees no unfinished work.
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            let active: i64 = own
+                .db
+                .read(|tx| {
+                    tx.query_row(
+                        "SELECT COUNT(*) FROM orchestration_v2_projection_runs \
+                         WHERE thread_id = ?1 AND status IN ('preparing', 'queued', 'starting', 'running')",
+                        [&thread_id],
+                        |row| row.get(0),
+                    )
+                })
+                .unwrap_or(1);
+            if active == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+
+    // A read-only client cannot promote the thread.
+    let mut reader = session(&own, port, &["orchestration:read"]).await?;
+    let refused = call(
+        &mut reader,
+        4,
+        CREATE_FROM_THREAD,
+        &json!({ "threadId": thread_id }),
+    )
+    .await?;
+    assert_eq!(refused["_tag"], "Failure", "{refused}");
+    assert_eq!(
+        refused["cause"][0]["error"]["requiredPermission"],
+        "orchestration:operate"
+    );
+
+    // Promoting moves the thread into a new project at its scratch folder.
+    let promoted = call(
+        &mut operate,
+        5,
+        CREATE_FROM_THREAD,
+        &json!({ "threadId": thread_id }),
+    )
+    .await?;
+    assert_eq!(promoted["_tag"], "Success", "{promoted}");
+    let project_id = promoted["value"]["projectId"]
+        .as_str()
+        .ok_or("no promoted projectId")?;
+    assert_ne!(
+        project_id,
+        ensured["value"]["projectId"].as_str().unwrap_or("")
+    );
+
+    // Next turn after promotion no longer carries `runtimePolicy.scratch`.
+    let started = call(
+        &mut operate,
+        6,
+        "orchestration.dispatchCommand",
+        &crate::common::replay::message(&thread_id, 2),
+    )
+    .await?;
+    assert_eq!(started["_tag"], "Success", "{started}");
+    let second_turn = tokio::time::timeout(PATIENCE, turns.recv())
+        .await?
+        .ok_or("second turn never arrived")?;
+    assert_ne!(second_turn.input["runtimePolicy"]["scratch"], json!(true));
+    second_turn.finish("completed").await?;
     Ok(())
 }

@@ -17,7 +17,7 @@ use rusqlite::Transaction;
 use serde_json::json;
 
 use super::decide::{Event, Plan, Refusal};
-use super::launch::commit_internal;
+use super::launch::{commit_internal, project_root};
 use super::{Threads, thread};
 
 /// The base dir's `scratch`, where No project threads kept their folders before
@@ -136,6 +136,96 @@ pub(super) fn repoint(
     }))
 }
 
+/// Upstream's `threadHasUnfinishedWork`: unfinished runs (including queued) or open runtime
+/// requests block moving a thread to another project.
+pub fn has_unfinished_work(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+) -> rusqlite::Result<bool> {
+    let active_run: bool = transaction
+        .prepare_cached(
+            "SELECT EXISTS ( \
+               SELECT 1 FROM orchestration_v2_projection_runs \
+               WHERE thread_id = ?1 \
+                 AND status NOT IN ('completed', 'failed', 'cancelled', 'interrupted', 'rolled_back') \
+             ) OR EXISTS ( \
+               SELECT 1 FROM orchestration_v2_projection_runtime_requests \
+               WHERE thread_id = ?1 AND status = 'pending' \
+             )",
+        )?
+        .query_row([thread_id], |row| row.get(0))?;
+    Ok(active_run)
+}
+
+/// Internal `thread.project.adopt-folder` command (`Orchestrator.ts`): moves a thread into a
+/// project rooted at the folder the thread already works in, clearing `worktreePath`.
+fn adopt_folder_plan(
+    transaction: &Transaction<'_>,
+    thread_id: &str,
+    project_id: &str,
+) -> rusqlite::Result<Result<Plan, Refusal>> {
+    let mut thread = match thread::read(transaction, thread_id)? {
+        None => return Ok(Err(Refusal::Missing)),
+        Some(Err(_)) => {
+            return Ok(Err(Refusal::NotApplied(
+                "a thread whose stored payload Rust cannot write back exactly".to_owned(),
+            )));
+        }
+        Some(Ok(thread)) => thread,
+    };
+    if thread.deleted() {
+        return Ok(Err(Refusal::Dispatch(format!(
+            "Thread {thread_id} is deleted."
+        ))));
+    }
+    if has_unfinished_work(transaction, thread_id)? {
+        return Ok(Err(Refusal::Dispatch(format!(
+            "Thread {thread_id} still has work in progress. Finish or stop it first."
+        ))));
+    }
+    let current_root = thread
+        .text("projectId")
+        .map(|id| project_root(transaction, id))
+        .transpose()?
+        .flatten();
+    let Some(target_root) = project_root(transaction, project_id)? else {
+        return Ok(Err(Refusal::Dispatch(format!(
+            "Thread {thread_id} cannot move to missing project {project_id}."
+        ))));
+    };
+    // The thread always lands in the project root, so the move must not change its cwd.
+    let cwd = thread
+        .text("worktreePath")
+        .map(str::to_owned)
+        .or(current_root);
+    if cwd.as_deref() != Some(target_root.as_str()) {
+        return Ok(Err(Refusal::Dispatch(format!(
+            "Thread {thread_id} does not work in {target_root}."
+        ))));
+    }
+    let now = super::thread::iso(Timestamp::now().as_millisecond());
+    thread.set("projectId", json!(project_id));
+    thread.set("worktreePath", serde_json::Value::Null);
+    thread.set("updatedAt", json!(now));
+    let Ok(payload) = thread.encode() else {
+        return Ok(Err(Refusal::NotApplied(
+            "a thread Rust cannot write exactly".to_owned(),
+        )));
+    };
+    Ok(Ok(Plan {
+        events: vec![Event {
+            kind: "thread.metadata-updated",
+            thread_id: thread_id.to_owned(),
+            provider_instance_id: thread.provider_instance_id().map(str::to_owned),
+            occurred_at: now,
+            thread: Some(payload.clone()),
+            payload,
+            ..Event::default()
+        }],
+        ..Plan::default()
+    }))
+}
+
 impl Threads {
     /// The home folder this server uses for managed folders (`~/.tern/...`), when it has one.
     pub fn home(&self) -> Option<&Path> {
@@ -182,6 +272,29 @@ impl Threads {
                     &command_id,
                     thread_id,
                     "thread.metadata.update",
+                    plan,
+                )
+            })
+            .map_err(|error| error.to_string())?
+            .map(|_| ())
+    }
+
+    /// Internal `thread.project.adopt-folder`: moves `thread_id` into `project_id` whose
+    /// `workspaceRoot` is the folder the thread already works in, clearing `worktreePath`.
+    pub fn adopt_folder(
+        &self,
+        thread_id: &str,
+        project_id: &str,
+        command_id: &str,
+    ) -> Result<(), String> {
+        self.db
+            .write(|transaction| {
+                let plan = adopt_folder_plan(transaction, thread_id, project_id)?;
+                commit_internal(
+                    transaction,
+                    command_id,
+                    thread_id,
+                    "thread.project.adopt-folder",
                     plan,
                 )
             })

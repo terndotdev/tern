@@ -174,6 +174,7 @@ impl Environment {
                 "newThreadDefaults": true,
                 "projectThreadDefaults": true,
                 "projectFolderChange": true,
+                "threadProjectFromScratch": true,
                 "usagePriceOverrides": true,
                 "usageModelAliases": true,
                 "customSkills": true,

@@ -314,6 +314,19 @@ async fn receive(socket: &Arc<Socket>, message: &envelope::Message<'_>) {
             })
             .await;
         }
+        tern_protocol::project::CREATE_FROM_THREAD => {
+            let input: Value = payload
+                .and_then(|payload| serde_json::from_str(payload.get()).ok())
+                .unwrap_or(Value::Null);
+            start_unary(socket, id, |socket, id| async move {
+                let outcome = socket.own.projects.create_from_thread(&input).await;
+                let outcome = outcome
+                    .map(|project_id| json!({ "projectId": project_id }))
+                    .map_err(|error| error.to_json());
+                socket.finish(&id, outcome).await;
+            })
+            .await;
+        }
         "orchestration.dispatchCommand" => {
             let input: Value = payload
                 .and_then(|payload| serde_json::from_str(payload.get()).ok())
