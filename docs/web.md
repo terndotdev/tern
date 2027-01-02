@@ -120,7 +120,8 @@ The server also answers the existing WebSocket, auth and API routes on that
 listener. The client files are public. Access to server data still requires
 the existing session and scopes.
 
-Linux packages put `web/dist/` beside `tern-server`. On macOS it is in
+Linux packages and the Windows installer put `web/dist/` beside `tern-server`,
+which on Windows is `%LOCALAPPDATA%\Programs\tern\web\dist`. On macOS it is in
 `tern.app/Contents/Resources/web/dist/`. A debug server can also use the
 checkout's `web/dist/` after you run `npm ci` and `npm run build` in `web/`.
 Start the server again after rebuilding the client. If the browser build is
@@ -131,8 +132,9 @@ license and full license and notice texts of every npm package in the client's
 files (`licenses` in `web/vite.config.ts`). It reads them from the modules the
 build bundled, so a new dependency is listed by itself, and one without a license
 text fails the build. Packaging copies the file to `licenses/WEB-CLIENT` in
-`tern.app/Contents/Resources/` and to `/usr/share/licenses/tern-desktop/WEB-CLIENT`
-on Linux. The server does not serve it.
+`tern.app/Contents/Resources/`, to `/usr/share/licenses/tern-desktop/WEB-CLIENT`
+on Linux and to `licenses\WEB-CLIENT.txt` beside the programs on Windows. The
+server does not serve it.
 
 The server loads the entry page, the hashed assets listed by the Vite manifest,
 and an optional root service worker from the installation at startup. Asset

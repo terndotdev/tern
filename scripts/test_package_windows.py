@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import runpy
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -39,6 +40,8 @@ def make_bundle(bundle):
         "bridge/LICENSE",
         "bridge/NOTICE",
         *(f"licenses/{name}" for name in PACKAGER["LICENSES"]),
+        *(f"web/dist/{name}" for name in PACKAGER["WEB_FILES"]),
+        "web/dist/assets/index-abcd1234.js",
     ):
         path = bundle / name
         path.parent.mkdir(exist_ok=True, parents=True)
@@ -82,6 +85,21 @@ class PackageWindows(unittest.TestCase):
         self.assertIn('Flags: uninsneveruninstall', shortcut)
         self.assertNotIn('{userprograms}', icons)
 
+    def test_installer_smoke_finds_a_missing_and_an_old_file_of_the_web_client(self):
+        smoke = runpy.run_path(str(Path(__file__).with_name("smoke-windows-installer.py")))
+        check = smoke["check_payload"]
+        installed = self.scratch / "installed"
+        shutil.copytree(self.bundle, installed)
+        check(self.bundle, installed)
+        old = installed / "web/dist/assets/index-00000000.js"
+        old.write_bytes(b"script of an older build")
+        with self.assertRaisesRegex(RuntimeError, "file of another build: .*index-00000000.js"):
+            check(self.bundle, installed)
+        old.unlink()
+        (installed / "web/dist/index.html").unlink()
+        with self.assertRaisesRegex(RuntimeError, "payload differs: .*index.html"):
+            check(self.bundle, installed)
+
     def test_installer_smoke_detects_shortcut_changes(self):
         smoke = runpy.run_path(str(Path(__file__).with_name("smoke-windows-installer.py")))
         check = smoke["check_shortcut_contents"]
@@ -106,8 +124,9 @@ class PackageWindows(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaisesRegex(RuntimeError, "ownership"):
                 check(shortcut, invalid)
 
-    def test_requires_the_adapter_and_all_licenses(self):
-        for name in ("bridge/dist/bin.js", "licenses/LUCIDE.txt"):
+    def test_requires_the_adapter_the_web_client_and_all_licenses(self):
+        for name in ("bridge/dist/bin.js", "licenses/LUCIDE.txt", "licenses/WEB-CLIENT.txt",
+                     "web/dist/index.html", "web/dist/.vite/manifest.json"):
             with self.subTest(name=name):
                 path = self.bundle / name
                 original = path.read_bytes()
@@ -154,7 +173,7 @@ class PackageWindows(unittest.TestCase):
             self.assertNotEqual(payload, self.bundle)
             self.assertEqual(
                 {path.name for path in payload.iterdir()},
-                {"bridge", "licenses", "tern.exe", "tern-server.exe"},
+                {"bridge", "licenses", "web", "tern.exe", "tern-server.exe"},
             )
             validate_bundle(payload)
             self.assertRegex(env["TERN_INSTALLER_VERSION"], r"^1\.\d{8}\.\d+$")

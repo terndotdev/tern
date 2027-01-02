@@ -5,9 +5,9 @@ covers verifying a release, building the setup program and testing it.
 
 The unsigned setup program targets Windows 11 x86_64. It packages the folder
 from [the Windows ZIP build](windows.md), including the two executables, the
-Claude adapter and licenses. Setup and removal work without Node. Install
-Node 18.14 or later separately for the desktop app to start the local server.
-Setup does not download Node or start tern.
+Claude adapter, the web client and licenses. Setup and removal work without
+Node. Install Node 18.14 or later separately for the desktop app to start the
+local server. Setup does not download Node or start tern.
 
 On the interactive finish page, Setup offers **Download Node.js** if it
 cannot confirm a compatible Node. The link opens the official download page
@@ -76,7 +76,9 @@ keep their console for diagnostics.
 Run the installer as the current user and open tern from Start. It installs
 under `%LOCALAPPDATA%\Programs\tern`. Quit tern before running a newer installer
 or removing it from **Settings → Apps → Installed apps**. The uninstaller uses
-its log to remove installed files. Settings, the project list and server data under
+its log to remove installed files. The web client's files have new names in each
+build, so an upgrade deletes the `web` folder there before it copies the new one.
+Settings, the project list and server data under
 `%LOCALAPPDATA%\tern` stay on disk. To discard that data, quit tern and remove
 that separate data folder yourself.
 
@@ -112,7 +114,8 @@ python scripts/smoke-windows-installer.py --disposable-profile `
 
 The check reads the current user's shortcut and uninstall registration, compares
 installed files to the bundles, starts the GUI and its local server on the same
-scratch profile across the upgrade, and checks that upgrade and removal preserve
+scratch profile across the upgrade, opens the web client each time, checks that
+no file of an older client is left, and checks that upgrade and removal preserve
 fake data separately in the disposable Windows profile. It also checks that
 Setup refuses a shortcut collision and preserves a replaced shortcut.
 With `--iscc`, the check compiles throwaway installers that fail the

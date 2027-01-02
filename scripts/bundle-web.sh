@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the browser client into a new web/dist beside tern-server
-# or under the macOS bundle's Contents/Resources.
+# or under the macOS bundle's Contents/Resources. On Windows it runs in Git Bash.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -10,7 +10,9 @@ if [[ -z "$node" || ! -x "$(dirname "$node")/npm" ]]; then
 	echo "Install Node with npm or set TERN_NODE to its executable." >&2
 	exit 1
 fi
-export PATH="$(dirname "$node"):$PATH"
+# In the shell's own form: PATH splits at the colon of a Windows path such as C:/node.
+node_dir="$(cd "$(dirname "$node")" && pwd)"
+export PATH="$node_dir:$PATH"
 
 # Keep npm ci from replacing the checkout's dependencies during packaging.
 stage="$(mktemp -d)"

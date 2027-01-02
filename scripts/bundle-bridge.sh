@@ -32,7 +32,9 @@ if [[ ! -x "$(dirname "$node")/npm" ]]; then
 	echo "no npm beside $node; install Node with its npm" >&2
 	exit 1
 fi
-export PATH="$(dirname "$node"):$PATH"
+# In the shell's own form: PATH splits at the colon of a Windows path such as C:/node.
+node_dir="$(cd "$(dirname "$node")" && pwd)"
+export PATH="$node_dir:$PATH"
 
 rm -rf "$out"
 mkdir -p "$(dirname "$out")"
