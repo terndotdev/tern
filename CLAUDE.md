@@ -12,6 +12,7 @@ Crates follow four layers as µFeatures, and dependencies point down only. What 
 - **Foundation**, `crates/protocol`, `process-memory`, `l10n` and `ui`: wire types ported from `upstream/packages/contracts`, how much memory a process uses, the languages tern speaks, and the design system.
 - `crates/server` and `crates/server-<area>`: the Rust port of `upstream/apps/server`, the server tern runs on this Mac on its own database, split by area into crates with tiers of their own (`docs/crates.md`); how tern runs it and the plan are in `docs/server.md`.
 - `bridge/`: tern's Claude adapter, the Node program on the Claude Agent SDK that `tern-server` runs for Claude, with no upstream code. How it runs and ships is in `docs/server-orchestration.md` ("Provider bridge"); how the bridge moved into Rust is `docs/bridge-to-rust.md`.
+- `tailnet/`: the Go helper, `tern-tailnet`, that joins the user's tailnet beside `tern-server`, without opening a port. Nothing starts it yet (`docs/remote-access.md`, "The helper"). Build and test it only through `scripts/bundle-tailnet.sh` and `scripts/check-tailnet.sh`.
 - `UPSTREAM_REF`: the `opficdev/t3code` commit SHA that is the porting baseline.
 - `upstream/`: gitignored shallow checkout of that commit. Fetch it with `./scripts/fetch-upstream.sh`. It is not a submodule, because upstream carries gitlinks without `.gitmodules` entries and a recursive submodule clone fails.
 

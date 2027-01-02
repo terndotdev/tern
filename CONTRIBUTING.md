@@ -25,6 +25,7 @@ Contributions to tern are licensed under [AGPL-3.0-only](LICENSE). Parts ported 
 - **Platform code:** OS-specific APIs stay behind platform modules ([CLAUDE.md](CLAUDE.md#code)).
 - **upstream:** fetch the reference checkout with `./scripts/fetch-upstream.sh` when you port. Treat `upstream/` as read-only. Building, checking and bundling tern need none of it: since step 18p the Claude adapter holds no upstream code.
 - **Claude adapter:** `bridge/` needs Node 22.18 or later and npm to run from source and to check: `npm ci --omit=optional` in `bridge/`, then `scripts/check-bridge.sh`. The packed adapter that `tern.app` carries runs on Node 18.14 or later, the Claude Agent SDK's floor, and CI checks the pack there. The pack never holds the SDK, which the person installs ([integrations](docs/integrations.md#the-claude-agent-sdk)).
+- **Tailnet helper:** `tailnet/` needs the version of Go its `go.mod` names and no C toolchain, and only to build or check the helper: nothing else in the repository does. `TERN_GO` names Go when it is not on `PATH`. Always go through `scripts/check-tailnet.sh` and `scripts/bundle-tailnet.sh`: they pass the build options without which the helper would open ports, and it does not compile without them.
 - **Run from source:** `cargo build -p tern-server`, then `cargo run -p tern`. With the Claude adapter, run `npm ci --omit=optional` in `bridge/` first. On Linux, saved server connections need a desktop keyring with Secret Service ([server](docs/server.md#credential-storage-on-linux)).
 - **Server tests that need Node:** a few of `tern-server`'s tests run Node, and some of them the Claude adapter from source, so they need Node and the adapter's packages (`npm ci --omit=optional` in `bridge/`).
 
@@ -196,6 +197,7 @@ HOME=<scratch dir> TERN_KEYCHAIN=off cargo test -p tern-server --locked -- --ign
 ./scripts/web-theme.py --check             # when crates/ui/themes/tern.json changes: without --check it updates the web client's colors
 python3 -B -m unittest discover -s scripts -p 'test_*.py'  # when a script changes; needs Node 22.13 or later
 ./scripts/check-bridge.sh                  # when bridge/ changes
+./scripts/check-tailnet.sh                 # when tailnet/ changes: on this computer alone, without a Tailscale account
 ```
 
 `scripts/verify` compares the branch, with its uncommitted and untracked files, to where it left `origin/main`. It runs rustfmt on the changed files and clippy and the tests on the changed crates, with the tests on a scratch `HOME` (on Windows a scratch profile, `USERPROFILE`, `APPDATA` and `LOCALAPPDATA` too) and [a second clippy on the app](docs/ci.md#the-apps-second-check), and checks the crates that use them when a `pub` item, a `lib.rs` or a `Cargo.toml` changed. Then it lists what it left to CI. A file under `crates/` that is in no crate's folder fails it, unless the change deletes that file. It runs the tests with `cargo-nextest` when that is installed (`cargo install cargo-nextest --locked`), as CI does, and with `cargo test` otherwise. `--json` prints the report as JSON.

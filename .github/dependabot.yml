@@ -37,6 +37,18 @@ updates:
         patterns: ["gpui-kit"]
       cargo:
         patterns: ["*"]
+  # The Go helper that joins a tailnet. What it takes of Tailscale's that has no
+  # setting is checked on each of these (scripts/check-tailnet.sh). A security
+  # fix in Tailscale's client opens a pull request without waiting for the month.
+  - package-ecosystem: gomod
+    directory: /tailnet
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: chore(deps)
+    groups:
+      tailnet:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
