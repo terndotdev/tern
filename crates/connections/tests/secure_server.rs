@@ -10,7 +10,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
+use rustls::crypto::CryptoProvider;
+use rustls::crypto::ring::default_provider;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+use rustls::version::{TLS12, TLS13};
+use rustls::{DEFAULT_VERSIONS, NamedGroup, ServerConfig, SupportedProtocolVersion};
 use tern_backend::{Backend, ConnectionStatus, Event, Route, Sink};
 use tern_connections::pairing::{self, PairingError, PairingTarget};
 use tern_connections::saved;
@@ -33,6 +37,12 @@ const AUTHORITY: &[u8] =
 const CERTIFICATE: &[u8] =
     include_bytes!("../../server-terminals/tests/fixtures/preview-test-cert.der");
 const KEY: &[u8] = include_bytes!("../../server-terminals/tests/fixtures/preview-test-key.der");
+
+// Another certificate for `localhost`, which ran out at the end of 2020, and
+// the authority made to sign it.
+const EXPIRED_AUTHORITY: &[u8] = include_bytes!("fixtures/expired-ca.der");
+const EXPIRED_CERTIFICATE: &[u8] = include_bytes!("fixtures/expired-cert.der");
+const EXPIRED_KEY: &[u8] = include_bytes!("fixtures/expired-key.der");
 
 /// Longer than the backend waits before it dials again.
 const PAST_A_RETRY: Duration = Duration::from_millis(2500);
@@ -125,31 +135,49 @@ fn trust(file: &Path, authority: &[u8]) -> TestResult {
     Ok(std::fs::write(file, pem)?)
 }
 
+/// What a server offers in a handshake.
+fn tls(
+    provider: CryptoProvider,
+    versions: &[&'static SupportedProtocolVersion],
+    certificate: &'static [u8],
+    key: &'static [u8],
+) -> TestResult<ServerConfig> {
+    Ok(ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(versions)?
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![CertificateDer::from(certificate)],
+            PrivatePkcs8KeyDer::from(key).into(),
+        )?)
+}
+
 /// A server that listens on this computer, with or without TLS.
 struct Server {
     listener: TcpListener,
     port: u16,
+    tls: Arc<ServerConfig>,
 }
 
 impl Server {
     async fn start() -> TestResult<Self> {
+        Self::with(tls(default_provider(), DEFAULT_VERSIONS, CERTIFICATE, KEY)?).await
+    }
+
+    async fn with(tls: ServerConfig) -> TestResult<Self> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
-        Ok(Self { listener, port })
+        let tls = Arc::new(tls);
+        Ok(Self {
+            listener,
+            port,
+            tls,
+        })
     }
 
     /// The next client's connection, through the TLS handshake.
     async fn accept(&self) -> TestResult<TlsStream<TcpStream>> {
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let config = rustls::ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()?
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![CertificateDer::from(CERTIFICATE)],
-                PrivatePkcs8KeyDer::from(KEY).into(),
-            )?;
         let (stream, _) = tokio::time::timeout(PATIENCE, self.listener.accept()).await??;
-        Ok(TlsAcceptor::from(Arc::new(config)).accept(stream).await?)
+        Ok(TlsAcceptor::from(self.tls.clone()).accept(stream).await?)
     }
 
     /// Answers the next client's token exchange, and returns the request.
@@ -368,6 +396,71 @@ async fn a_certificate_counts_once_the_user_trusts_its_authority() -> TestResult
     let (paired, request) = tokio::join!(pair(address), server.exchange());
     request?;
     assert_eq!(paired??, endpoint);
+    Ok(())
+}
+
+/// A reverse proxy in front of a server offers what its own TLS library has.
+#[tokio::test]
+async fn a_server_is_reached_whatever_its_tls_offers() -> TestResult {
+    let test = "a_server_is_reached_whatever_its_tls_offers";
+    if !alone(test, AUTHORITY, &[])? {
+        return Ok(());
+    }
+    let mut without_post_quantum = default_provider();
+    without_post_quantum
+        .kx_groups
+        .retain(|group| group.name() != NamedGroup::X25519MLKEM768);
+    let offers = [
+        ("TLS 1.3", default_provider(), &TLS13),
+        ("TLS 1.2", default_provider(), &TLS12),
+        ("no X25519MLKEM768", without_post_quantum, &TLS13),
+    ];
+    for (offer, provider, version) in offers {
+        let server = Server::with(tls(provider, &[version], CERTIFICATE, KEY)?).await?;
+        let address = format!("https://localhost:{}", server.port);
+        let (paired, request) = tokio::join!(pair(address), server.exchange());
+        request.map_err(|error| format!("{offer}: {error}"))?;
+        let endpoint = paired??;
+        let (connected, socket) = tokio::join!(Connection::connect(&endpoint), server.socket());
+        socket.map_err(|error| format!("{offer}: {error}"))?;
+        assert!(connected.is_ok(), "{offer}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_expired_certificate_is_named_as_the_reason() -> TestResult {
+    let test = "an_expired_certificate_is_named_as_the_reason";
+    if !alone(test, EXPIRED_AUTHORITY, &[])? {
+        return Ok(());
+    }
+    let expired = tls(
+        default_provider(),
+        DEFAULT_VERSIONS,
+        EXPIRED_CERTIFICATE,
+        EXPIRED_KEY,
+    )?;
+    let server = Server::with(expired).await?;
+    let names_it = |failure: &ReachError| matches!(failure, ReachError::BadCertificate(reason) if reason.contains("expired"));
+
+    let address = format!("https://localhost:{}", server.port);
+    let (paired, handshake) = tokio::join!(pair(address), server.accept());
+    let paired = paired?;
+    assert!(
+        matches!(&paired, Err(PairingError::Reach(failure)) if names_it(failure)),
+        "{paired:?}"
+    );
+    assert!(handshake.is_err(), "tern went on with the handshake");
+    let endpoint = Endpoint {
+        origin: format!("wss://localhost:{}", server.port),
+        bearer_token: "session".into(),
+    };
+    let (connected, handshake) = tokio::join!(Connection::connect(&endpoint), server.accept());
+    assert!(matches!(
+        connected,
+        Err(ConnectError::Reach(failure)) if names_it(&failure)
+    ));
+    assert!(handshake.is_err(), "tern went on with the handshake");
     Ok(())
 }
 

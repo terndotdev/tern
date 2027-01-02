@@ -132,3 +132,35 @@ fn refuses_an_armored_key_with_a_bad_checksum() {
         Err(SignatureError::Key(_))
     ));
 }
+
+/// Two checksum lists of v1.20261231.1, as its release has them.
+#[test]
+fn accepts_the_signatures_of_a_release_that_is_out_and_no_changed_one() {
+    let released: [(&[u8], &[u8]); 2] = [
+        (
+            include_bytes!("fixtures/released/SHA256SUMS-macos"),
+            include_bytes!("fixtures/released/SHA256SUMS-macos.sig"),
+        ),
+        (
+            include_bytes!("fixtures/released/SHA256SUMS-windows"),
+            include_bytes!("fixtures/released/SHA256SUMS-windows.sig"),
+        ),
+    ];
+    let key = release_key().unwrap();
+    for (list, signature) in released {
+        assert_eq!(verify(&key, list, signature, SIGNED_AT), Ok(()));
+
+        let mut changed = list.to_vec();
+        changed[0] ^= 1;
+        assert_eq!(
+            verify(&key, &changed, signature, SIGNED_AT),
+            Err(SignatureError::Mismatch)
+        );
+        let mut changed = signature.to_vec();
+        *changed.last_mut().unwrap() ^= 1;
+        assert_eq!(
+            verify(&key, list, &changed, SIGNED_AT),
+            Err(SignatureError::Mismatch)
+        );
+    }
+}

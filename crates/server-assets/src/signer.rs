@@ -74,4 +74,19 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
     }
+
+    /// The expected signature comes from Python's `hmac`. Were it to change, the addresses a
+    /// version before signed would stop working.
+    #[test]
+    fn a_stored_key_signs_as_it_always_did() {
+        let state = tempfile::tempdir().unwrap();
+        let key: Vec<u8> = (0..32).collect();
+        secrets::create(&secrets::dir(state.path()), KEY_NAME, &key).unwrap();
+        let signer = Signer::new(state.path());
+        let signature = "aAJREYRlDgc6C-GdUJKdbJUfBgvcpsQeA3848TwCWIE";
+        assert_eq!(signer.sign("payload").unwrap(), signature);
+        assert!(signer.verify("payload", signature).unwrap());
+        let changed = signature.replacen('a', "b", 1);
+        assert!(!signer.verify("payload", &changed).unwrap());
+    }
 }

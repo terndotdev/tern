@@ -153,3 +153,6 @@ pub(super) fn matches_saved_identity(record: &super::Record) -> bool {
                 && audience_matches(&claims["aud"], &record.client_id)
         })
 }
+
+#[cfg(test)]
+mod tests;

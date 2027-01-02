@@ -619,13 +619,10 @@ mod tests {
 
     #[test]
     fn a_worktree_folder_is_stable_per_repository_and_branch() {
+        // The hash comes from Python's `hashlib`. Were it to change, the worktrees a version
+        // before made would not be found.
         let name = folder_name("/r/.git", "feature/a-very-long-branch-name");
-        assert!(name.starts_with("feature-a-very-long-bra-"), "{name}");
-        assert_eq!(name.len(), 23 + 1 + 16);
-        assert_eq!(
-            name,
-            folder_name("/r/.git", "feature/a-very-long-branch-name")
-        );
+        assert_eq!(name, "feature-a-very-long-bra-860088cc2b4a03c5");
         assert_ne!(
             name,
             folder_name("/s/.git", "feature/a-very-long-branch-name")
