@@ -12,6 +12,8 @@ use tern_ui::Sends;
 impl Workspace {
     /// Shows the active server's providers on the settings page.
     pub(super) fn show_providers(&self, cx: &mut Context<Self>) {
+        // The sections of the settings that hear of it read the rest of the server too.
+        self.surround_settings(cx);
         let shown = self.providers_shown(cx);
         let content = &self.stage.pages.providers;
         content.update(cx, |content, cx| content.show_providers(shown, cx));

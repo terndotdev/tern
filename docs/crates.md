@@ -306,7 +306,7 @@ The same script keeps the window's state from growing outside `tern-state` while
 - a listed field that is gone. The change that moves a field deletes its line;
 - a listed field the base branch does not list, so nobody adds one to pass.
 
-The fields that stay in the app are named in the script (`APP_FIELDS`): what `Workspace` is made of once it is `Desk`, what the state gives `PaneView` to draw with the entities that it draws, and the entities, scroll positions, focus and subscriptions of the settings page.
+The fields that stay in the app are named in the script (`APP_FIELDS`): what `Workspace` is made of once it is `Desk`, what the state gives `PaneView` to draw with the entities that it draws, and what the window gives the settings page, with its entities, scroll positions, focus and subscriptions.
 
 ### Budgets
 

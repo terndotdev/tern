@@ -568,7 +568,7 @@ impl Server {
     }
 
     /// Another value whenever its config may be another.
-    pub(super) fn config_as_of(&self) -> Unique {
+    pub fn config_as_of(&self) -> Unique {
         self.config.revision()
     }
 

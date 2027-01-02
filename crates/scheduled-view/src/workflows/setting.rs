@@ -14,13 +14,14 @@ use tern_protocol::server::{
     WORKFLOW_AGENT_LIMITS, WorkflowAutonomyPatch,
 };
 use tern_scheduled::workflows::Failure;
+use tern_ui::Sends;
 use tern_ui::look;
 use tern_ui::number_setting::NumberSetting;
 
 use super::text::{Text, t};
 
 /// What changes the server's settings.
-pub type Save = fn(SettingsPatch, &mut App);
+pub type Save = Sends<SettingsPatch>;
 
 /// What changes them on the server it was made for, and answers once they show
 /// the change, or why that server did not make it.
@@ -182,14 +183,15 @@ fn switch(
     id: &'static str,
     label: &'static str,
     on: Option<bool>,
-    change: impl Fn(bool) -> SettingsPatch + 'static,
+    change: impl Fn(bool) -> SettingsPatch + Send + Sync + 'static,
     save: Save,
 ) -> AnyElement {
+    let save = save.with(change);
     Switch::new(id)
         .accessibility_label(label)
         .checked(on == Some(true))
         .disabled(on.is_none())
-        .on_change(move |on, _, cx| save(change(*on), cx))
+        .on_change(move |on, _, cx| save.send(*on, cx))
         .into_any_element()
 }
 
@@ -206,7 +208,7 @@ fn confirm(current: ConfirmPublishing, text: &Text, save: Save) -> AnyElement {
             confirm_publishing: Some(confirm),
             ..WorkflowAutonomyPatch::default()
         };
-        save(allowing(change), cx)
+        save.send(allowing(change), cx)
     })
 }
 

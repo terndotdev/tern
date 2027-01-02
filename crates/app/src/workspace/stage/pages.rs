@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::{App, AppContext as _, Entity, FocusHandle, Focusable as _, Subscription, Window};
+use tern_backup_view::BackupView;
 use tern_core::Unique;
 use tern_listings_view::content::Content as ListingContent;
 use tern_listings_view::link_menu::LinkMenu;
@@ -18,6 +19,7 @@ use tern_usage_view::page::UsagePage;
 use tokio::sync::oneshot;
 
 use crate::settings_page::SettingsPage;
+use crate::settings_page::given::Given;
 use crate::state::{Layer, LayerId};
 use crate::workspace::listings::Listing;
 
@@ -35,6 +37,10 @@ pub(in crate::workspace) struct Pages {
     /// there is first something to show.
     pub(in crate::workspace) workflows_link: Option<Rc<Link>>,
     settings: Option<(LayerId, Entity<SettingsPage>, Subscription)>,
+    /// What that page goes by of the window.
+    pub(in crate::workspace) given: Entity<Given>,
+    /// Its section that backs tern up. An export goes on when the settings close.
+    pub(in crate::workspace) backup: Entity<BackupView>,
     /// What the settings show of the providers and their accounts, and so do the limits in the
     /// thread panel and the notice of a run that a limit stopped.
     pub(in crate::workspace) providers: Entity<ProvidersContent>,
@@ -127,6 +133,7 @@ impl Pages {
         tasks: Entity<Tasks>,
         usage_content: Entity<UsageContent>,
         listing_content: Entity<ListingContent>,
+        given: Entity<Given>,
         cx: &mut App,
     ) -> Self {
         Self {
@@ -138,6 +145,8 @@ impl Pages {
             workflows_content: cx.new(|_| Content::default()),
             workflows_link: None,
             settings: None,
+            backup: crate::backup::view(given.clone(), cx),
+            given,
             providers,
             tasks,
             usage: None,

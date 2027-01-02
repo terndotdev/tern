@@ -115,7 +115,9 @@ APP_FIELDS = {
         "room",
         "asks",
     },
+    # What the window gives it, its sections, the focus and what is scrolled.
     "SettingsPage": {
+        "given",
         "focus_handle",
         "search",
         "xcode",

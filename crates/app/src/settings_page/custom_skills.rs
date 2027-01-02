@@ -9,44 +9,43 @@ use tern_protocol::global_skills::{
     CREATE_GLOBAL_SKILL, DELETE_GLOBAL_SKILL, GlobalSkillInput, LIST_GLOBAL_SKILLS,
     READ_GLOBAL_SKILL, UPDATE_GLOBAL_SKILL,
 };
-use tern_protocol::server::{SettingsPatch, UPDATE_SETTINGS, UpdateSettingsInput};
+use tern_protocol::server::{ServerConfig, SettingsPatch, UPDATE_SETTINGS, UpdateSettingsInput};
 use tern_protocol::skills::CustomSkill;
 use tern_providers_view::content::Content;
 use tern_providers_view::custom_skills::{
     Answer, GlobalAnswer, GlobalCall, GlobalTextAnswer, Host, SkillsView,
 };
 
-use crate::workspace::{self, ServerSettingsShown, source_control_backend};
+use super::given::{Given, Way};
 
 pub(super) use tern_providers_view::custom_skills::text;
 
 /// The section on the active server.
-pub(super) fn view(content: &Entity<Content>, cx: &mut App) -> Entity<SkillsView> {
-    cx.new(|cx| SkillsView::new(Rc::new(WorkspaceHost), content.clone(), cx))
+pub(super) fn view(
+    given: &Entity<Given>,
+    content: &Entity<Content>,
+    cx: &mut App,
+) -> Entity<SkillsView> {
+    let way = Rc::new(Way(given.clone()));
+    cx.new(|cx| SkillsView::new(way, content.clone(), cx))
 }
 
-/// The section's way to the workspace's active server.
-struct WorkspaceHost;
-
-impl Host for WorkspaceHost {
+impl Host for Way {
     fn skills(&self, cx: &App) -> Option<BTreeMap<String, CustomSkill>> {
-        cx.try_global::<ServerSettingsShown>()?
-            .0
-            .as_ref()
-            .map(|settings| settings.custom_skills.clone())
+        Some(self.given(cx).settings()?.custom_skills.clone())
     }
 
     fn supported(&self, cx: &App) -> bool {
-        workspace::new_thread_settings(cx)
-            .is_some_and(|(_, config, _)| config.supports_custom_skills())
+        let config = self.given(cx).config();
+        config.is_some_and(ServerConfig::supports_custom_skills)
     }
 
     fn connected(&self, cx: &App) -> bool {
-        source_control_backend(cx).is_some()
+        self.given(cx).on_screen().is_some()
     }
 
     fn send(&self, patch: BTreeMap<String, Option<CustomSkill>>, cx: &App) -> Option<Answer> {
-        let (_, backend) = source_control_backend(cx)?;
+        let (_, backend) = self.given(cx).on_screen()?;
         let input = UpdateSettingsInput::patch(SettingsPatch {
             custom_skills: Some(patch),
             ..SettingsPatch::default()
@@ -55,12 +54,12 @@ impl Host for WorkspaceHost {
     }
 
     fn manages_global_skills(&self, cx: &App) -> bool {
-        workspace::new_thread_settings(cx)
-            .is_some_and(|(_, config, _)| config.supports_global_skills())
+        let config = self.given(cx).config();
+        config.is_some_and(ServerConfig::supports_global_skills)
     }
 
     fn global_skills(&self, call: GlobalCall, cx: &App) -> Option<GlobalAnswer> {
-        let (_, backend) = source_control_backend(cx)?;
+        let (_, backend) = self.given(cx).on_screen()?;
         Some(match call {
             GlobalCall::List(input) => backend.call(LIST_GLOBAL_SKILLS, input),
             GlobalCall::Create(input) => backend.call(CREATE_GLOBAL_SKILL, input),
@@ -70,11 +69,11 @@ impl Host for WorkspaceHost {
     }
 
     fn global_skill(&self, skill: GlobalSkillInput, cx: &App) -> Option<GlobalTextAnswer> {
-        let (_, backend) = source_control_backend(cx)?;
+        let (_, backend) = self.given(cx).on_screen()?;
         Some(backend.call(READ_GLOBAL_SKILL, skill))
     }
 
     fn observe(&self, cx: &mut Context<SkillsView>) -> Vec<Subscription> {
-        vec![cx.observe_global::<ServerSettingsShown>(|_, cx| cx.notify())]
+        vec![self.draws(cx)]
     }
 }

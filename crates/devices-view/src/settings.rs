@@ -7,7 +7,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_protocol::device::DeviceKeyboard;
-use tern_ui::look;
+use tern_ui::{Sends, look};
 
 use crate::prefs;
 use crate::text::t;
@@ -42,7 +42,7 @@ pub struct Settings<'a> {
     pub mac_app_agents: MacAppAgents,
     pub save_auto_float: fn(bool, &mut App),
     /// The switch shows the change once the server confirms it.
-    pub save_mac_app_agents: fn(bool, &mut App),
+    pub save_mac_app_agents: Sends<bool>,
 }
 
 impl Item {
@@ -90,14 +90,15 @@ impl Item {
     }
 }
 
+fn switch(id: &'static str, on: bool, save: impl Fn(bool, &mut App) + 'static) -> Switch {
+    Switch::new(id)
+        .checked(on)
+        .on_change(move |on, _, cx| save(*on, cx))
+}
+
 /// `item`'s row.
 pub fn row(item: Item, settings: &Settings, cx: &App) -> AnyElement {
     let [label, mut help, _] = item.texts(cx);
-    let switch = |id: &'static str, on: bool, save: fn(bool, &mut App)| {
-        Switch::new(id)
-            .checked(on)
-            .on_change(move |on, _, cx| save(*on, cx))
-    };
     let control = match item {
         // The plain frame is available even without Xcode.
         Item::DeviceFrame => switch(
@@ -135,11 +136,10 @@ pub fn row(item: Item, settings: &Settings, cx: &App) -> AnyElement {
                 }
                 MacAppAgents::Set(on) => Some(on),
             };
-            switch(
-                "mac-app-agents",
-                set == Some(true),
-                settings.save_mac_app_agents,
-            )
+            let save = settings.save_mac_app_agents.clone();
+            switch("mac-app-agents", set == Some(true), move |on, cx| {
+                save.send(on, cx);
+            })
             .disabled(set.is_none())
             .into_any_element()
         }

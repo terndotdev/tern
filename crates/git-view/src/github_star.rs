@@ -5,6 +5,7 @@
 //! holds tern's GitHub connection: a token, a GitHub App sign-in, or its `gh`. What the card
 //! decides is in [`tern_git::github_star`]; this draws it and runs the calls.
 
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::Button;
@@ -21,14 +22,15 @@ use crate::text::t;
 /// How often the card looks for this Mac's server while it waits for it.
 const LOOK_AGAIN: Duration = Duration::from_secs(5);
 
-/// How the card reaches this Mac's server.
-#[derive(Clone, Copy)]
-pub struct Host {
-    /// This Mac's server, while it is connected.
-    pub local_backend: fn(&App) -> Option<Backend>,
-    /// Whether the server on screen is this Mac's.
-    pub on_local_server: fn(&App) -> bool,
+/// This Mac's server, as the card goes by it.
+pub struct LocalServer {
+    /// While it is connected.
+    pub backend: Option<Backend>,
+    /// Whether it is the server on screen.
+    pub on_screen: bool,
 }
+
+type Host = Rc<dyn Fn(&App) -> LocalServer>;
 
 /// The card asks for the source control settings, where GitHub is connected.
 pub struct OpenSourceControl;
@@ -74,8 +76,8 @@ fn check(backend: Backend, cx: &mut App) {
 }
 
 /// Stars tern through this Mac's server, from the card's button only.
-fn star(host: Host, cx: &mut App) {
-    let Some(backend) = (host.local_backend)(cx) else {
+fn star(host: &Host, cx: &mut App) {
+    let Some(backend) = host(cx).backend else {
         return;
     };
     let now = Instant::now();
@@ -93,12 +95,13 @@ fn star(host: Host, cx: &mut App) {
 }
 
 impl StarCard {
-    pub fn new(host: Host, cx: &mut Context<Self>) -> Self {
+    /// `host` says how this Mac's server is by now.
+    pub fn new(host: impl Fn(&App) -> LocalServer + 'static, cx: &mut Context<Self>) -> Self {
         if !cx.has_global::<GithubStar>() {
             cx.set_global(GithubStar::default());
         }
         Self {
-            host,
+            host: Rc::new(host),
             watch: None,
             _star: cx.observe_global::<GithubStar>(|_, cx| cx.notify()),
         }
@@ -127,20 +130,23 @@ impl Render for StarCard {
     /// Draws the card, and asks this Mac's server when there is no answer
     /// yet or the last one has run out.
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let backend = (self.host.local_backend)(cx);
-        self.watch_for_server(backend.is_none(), cx);
-        card(self.host, backend, cx)
+        let local = (self.host)(cx);
+        self.watch_for_server(local.backend.is_none(), cx);
+        card(&self.host, local, cx)
     }
 }
 
-fn card(host: Host, backend: Option<Backend>, cx: &mut Context<StarCard>) -> Div {
+fn card(host: &Host, local: LocalServer, cx: &mut Context<StarCard>) -> Div {
+    let LocalServer {
+        backend,
+        on_screen: on_local,
+    } = local;
     let reachable = backend.is_some();
     let now = Instant::now();
     if let Some(backend) = backend.filter(|_| cx.global::<GithubStar>().0.needs_check(true, now)) {
         check(backend, cx);
     }
     let shown = cx.global::<GithubStar>().0.card(reachable, now);
-    let on_local = (host.on_local_server)(cx);
     let t = t(cx);
     let theme = cx.theme();
 
@@ -186,7 +192,10 @@ fn card(host: Host, backend: Option<Backend>, cx: &mut Context<StarCard>) -> Div
             // Not connected leaves the button where it is, and says why
             // beside it.
             .disabled(shown != Card::NotStarred)
-            .on_click(move |_, _, cx| star(host, cx))
+            .on_click({
+                let host = host.clone();
+                move |_, _, cx| star(&host, cx)
+            })
     });
     let retry = match shown {
         Card::CheckFailed(_) => Some(
@@ -201,7 +210,10 @@ fn card(host: Host, backend: Option<Backend>, cx: &mut Context<StarCard>) -> Div
                 .outline()
                 .small()
                 .label(t.github_star_retry)
-                .on_click(move |_, _, cx| star(host, cx)),
+                .on_click({
+                    let host = host.clone();
+                    move |_, _, cx| star(&host, cx)
+                }),
         ),
         _ => None,
     };

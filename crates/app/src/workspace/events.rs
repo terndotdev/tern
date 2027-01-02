@@ -226,7 +226,7 @@ impl Workspace {
             }
             Event::Settings(settings) => {
                 if active {
-                    self.show_settings(settings, cx);
+                    self.show_settings(Some(settings), cx);
                     cx.notify();
                 }
                 // A provider's usage access is a setting, on any server the

@@ -7,7 +7,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
 use gpui_kit::*;
 use tern_composer::dispatch::FollowUp;
-use tern_ui::look;
+use tern_ui::{Sends, look};
 
 use crate::text::t;
 
@@ -31,7 +31,7 @@ pub struct Settings {
     /// The keys that send a message the other way.
     pub follow_up_shortcut: Option<String>,
     pub save_continue_markdown_lists: fn(bool, &mut App),
-    pub save_suggestions: fn(bool, &mut App),
+    pub save_suggestions: Sends<bool>,
     pub save_skills_in_slash_menu: fn(bool, &mut App),
     pub save_follow_up: fn(FollowUp, &mut App),
 }
@@ -73,15 +73,16 @@ pub fn follow_up_help(shortcut: Option<&str>, cx: &App) -> Option<String> {
     Some(format!("{} {shortcut}", t.setting_follow_up_help))
 }
 
+fn switch(id: &'static str, on: bool, save: impl Fn(bool, &mut App) + 'static) -> Switch {
+    Switch::new(id)
+        .checked(on)
+        .on_change(move |on, _, cx| save(*on, cx))
+}
+
 /// `item`'s row.
 pub fn row(item: Item, settings: &Settings, cx: &App) -> AnyElement {
     let t = t(cx);
     let [label, help, _] = item.texts(cx);
-    let switch = |id: &'static str, on: bool, save: fn(bool, &mut App)| {
-        Switch::new(id)
-            .checked(on)
-            .on_change(move |on, _, cx| save(*on, cx))
-    };
     let mut help = look::with_code(help, cx);
     let control = match item {
         Item::ContinueMarkdownLists => switch(
@@ -95,9 +96,12 @@ pub fn row(item: Item, settings: &Settings, cx: &App) -> AnyElement {
             if on.is_none() {
                 help = look::with_code(t.setting_suggestions_unknown, cx);
             }
-            switch("suggestions", on == Some(true), settings.save_suggestions)
-                .disabled(on.is_none())
-                .into_any_element()
+            let save = settings.save_suggestions.clone();
+            switch("suggestions", on == Some(true), move |on, cx| {
+                save.send(on, cx);
+            })
+            .disabled(on.is_none())
+            .into_any_element()
         }
         Item::SkillsInSlashMenu => switch(
             "skills-in-slash-menu",

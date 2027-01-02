@@ -11,7 +11,6 @@ use std::rc::Rc;
 use tern_core::Unique;
 use tern_notifications_view::mutes;
 use tern_protocol::ids::WorkflowRunId;
-use tern_protocol::server::ServerSettings;
 use tern_protocol::shell::WorkflowOrigin;
 use tern_protocol::workflow::WorkflowThread;
 use tern_scheduled::workflows::doing::Doing;
@@ -33,20 +32,6 @@ pub(super) mod agent_picker;
 #[cfg(test)]
 pub(super) mod tests;
 mod workers;
-
-/// Whether the active server runs workflows, as its settings say. It does not
-/// until it sent them, and an older server's never do. The ways to the page
-/// show only while it does, but for those from a run: an alert, and the thread
-/// of a step.
-pub(crate) fn are_on(cx: &App) -> bool {
-    settings(cx).is_some_and(|settings| settings.workflows_enabled)
-}
-
-/// The active server's settings, once it sent them.
-fn settings(cx: &App) -> Option<&ServerSettings> {
-    let shown = cx.try_global::<ServerSettingsShown>();
-    shown.and_then(|shown| shown.0.as_ref())
-}
 
 /// The title of `thread` in the language the window shows: a workflow's step
 /// goes by its name.

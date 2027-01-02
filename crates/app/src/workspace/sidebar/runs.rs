@@ -97,7 +97,8 @@ impl Workspace {
     /// How many of the active server's runs go on. `None` while it runs no
     /// workflows.
     fn live_runs(&self, cx: &App) -> Option<Live> {
-        let workflows = self.state.workflows().filter(|_| workflows::are_on(cx))?;
+        let on = self.stage.pages.given.read(cx).runs_workflows();
+        let workflows = self.state.workflows().filter(|_| on)?;
         let live = runs::live(workflows, &self.shell().threads);
         Some(Live {
             needs_review: live.needs_you,

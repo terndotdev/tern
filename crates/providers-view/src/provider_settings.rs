@@ -23,6 +23,7 @@ mod registrations;
 pub use navigation::AccountPageChanged;
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::{AlertDialog, DialogFooter};
@@ -88,7 +89,7 @@ fn maker(service: Service, cx: &App) -> &'static str {
 }
 
 /// What the server on screen says of one of its agents' times.
-pub type AgentMinutes = fn(Minutes, &App) -> minutes_setting::Shown;
+type AgentMinutes = Rc<dyn Fn(Minutes, &App) -> minutes_setting::Shown>;
 
 /// The providers, as the settings page shows them.
 pub struct ProvidersView {
@@ -127,7 +128,7 @@ pub struct ProvidersView {
 impl ProvidersView {
     pub fn new(
         content: Entity<Content>,
-        minutes: AgentMinutes,
+        minutes: impl Fn(Minutes, &App) -> minutes_setting::Shown + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -194,7 +195,7 @@ impl ProvidersView {
         let accounts = cx.new(|cx| accounts(content.clone(), window, cx));
         let mut view = Self {
             content,
-            minutes,
+            minutes: Rc::new(minutes),
             launcher: None,
             logins: HashMap::new(),
             paths,
@@ -1085,7 +1086,7 @@ impl ProvidersView {
         }
         rows.extend(accounts);
         if primary {
-            rows.extend(stop_row(service, &instance, state, self.minutes, cx));
+            rows.extend(stop_row(service, &instance, state, &self.minutes, cx));
             rows.push(self.path_row(service, provider, google_mode, enabled, state.local, cx));
         }
 
@@ -2420,7 +2421,7 @@ fn stop_row(
     service: Service,
     instance: &settings::Instance,
     state: &ProvidersState,
-    minutes: AgentMinutes,
+    minutes: &AgentMinutes,
     cx: &App,
 ) -> Option<AnyElement> {
     let item = match service {

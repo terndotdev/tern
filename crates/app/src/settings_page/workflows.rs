@@ -5,21 +5,20 @@ use std::rc::Rc;
 
 use gpui_kit::*;
 use tern_connections::servers::ServerKey;
-use tern_protocol::server::ServerSettings;
 use tern_scheduled_view::workflows::setting::{self, WorkflowItem};
 
-use crate::workspace::{self, server_settings};
+use super::given::{self, Given};
 
-/// `item`'s row over the active server's `settings`.
-pub(super) fn row(item: WorkflowItem, settings: Option<&ServerSettings>, cx: &App) -> AnyElement {
-    let server = server_settings::active(cx);
+/// `item`'s row over the settings of the server on screen.
+pub(super) fn row(item: WorkflowItem, given: &Given, cx: &App) -> AnyElement {
+    let server = given.server();
     let settings = setting::Settings {
-        server: server.as_ref().map_or("", ServerKey::origin),
-        shown: settings,
-        save: workspace::update_server_settings,
+        server: server.map_or("", ServerKey::origin),
+        shown: given.settings(),
+        save: given.asks().update.clone(),
         ask: Rc::new({
-            let server = server.clone();
-            move |patch, cx| server_settings::ask(server.as_ref(), patch, cx)
+            let (server, change) = (server.cloned(), given.asks().change.clone());
+            move |patch, cx| given::change(&change, server.as_ref(), patch, cx)
         }),
     };
     setting::row(item, settings, cx)

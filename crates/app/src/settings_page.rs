@@ -8,6 +8,7 @@
 
 mod custom_hooks;
 mod custom_skills;
+pub(crate) mod given;
 mod limits;
 mod mcp_servers;
 pub(crate) mod new_thread_defaults;
@@ -23,15 +24,15 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use tern_connections::servers::ServerProject;
-use tern_protocol::server::{ServerSettings, SettingsPatch};
+use tern_protocol::server::SettingsPatch;
 
 use crate::l10n::{Strings, t};
 use crate::prefs::{self, Appearance, Language, Prefs, TextSize};
-use crate::workspace::{self, ServerSettingsShown};
+use crate::workspace;
+use given::Given;
 use limits::ServerItem;
-use limits::agent_minutes;
 use search::Searchable;
-use tern_backup_view::t as backup_text;
+use tern_backup_view::{BackupView, t as backup_text};
 use tern_composer_view::settings::{self as composer_settings, Item as ComposerItem};
 use tern_connections_view::node_setting::NodeSetting;
 use tern_conversation_view::settings::{self as conversation_settings, Item as ConversationItem};
@@ -604,6 +605,7 @@ pub enum SettingsEvent {
 }
 
 pub struct SettingsPage {
+    given: Entity<Given>,
     focus_handle: FocusHandle,
     search: Entity<InputState>,
     xcode: Entity<XcodeSetting>,
@@ -623,7 +625,7 @@ pub struct SettingsPage {
     skills: Entity<tern_providers_view::custom_skills::SkillsView>,
     mcp_servers: Entity<tern_conversation_view::mcp_servers::McpServersView>,
     hooks: Entity<tern_providers_view::custom_hooks::HooksView>,
-    backup: Entity<tern_backup_view::BackupView>,
+    backup: Entity<BackupView>,
     source_control: Entity<tern_git_view::source_control::SourceControlView>,
     new_threads: Entity<tern_providers_view::new_thread_defaults::NewThreadsView>,
     themes: Entity<tern_themes_view::ThemesView>,
@@ -640,10 +642,13 @@ pub struct SettingsPage {
 impl EventEmitter<SettingsEvent> for SettingsPage {}
 
 impl SettingsPage {
-    /// `content` has the providers of the server on screen and the Claude accounts.
+    /// `content` has the providers of the server on screen and the Claude accounts. `backup` is
+    /// one for as long as tern runs: an export goes on when the settings close.
     pub fn new(
+        given: Entity<Given>,
         content: Entity<Content>,
         tasks: Entity<Tasks>,
+        backup: Entity<BackupView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -669,7 +674,7 @@ impl SettingsPage {
                 .update(cx, |view, cx| view.relabel(window, cx));
             cx.notify();
         });
-        let server = cx.observe_global_in::<ServerSettingsShown>(window, |this, window, cx| {
+        let server = cx.subscribe_in(&given, window, |this, _, _: &given::Changed, window, cx| {
             this.leave_hidden_section(window, cx);
             cx.notify();
         });
@@ -689,9 +694,10 @@ impl SettingsPage {
             Changed::Adding | Changed::Installing => {}
         });
         let star = cx.new(|cx| {
-            let host = github_star::Host {
-                local_backend: workspace::local_backend,
-                on_local_server: workspace::on_local_server,
+            let given = given.clone();
+            let host = move |cx: &App| github_star::LocalServer {
+                backend: given.read(cx).this_computer(cx).cloned(),
+                on_screen: given.read(cx).on_this_computer(cx),
             };
             StarCard::new(host, cx)
         });
@@ -716,7 +722,11 @@ impl SettingsPage {
         let shortcuts = shortcuts::view(focus_handle.clone(), window, cx);
         let git_cli = cx.new(|cx| GitCliSetting::new(window, cx));
         let scroll = ScrollHandle::new();
-        let providers = cx.new(|cx| ProvidersView::new(content.clone(), agent_minutes, window, cx));
+        let minutes = {
+            let given = given.clone();
+            move |item, cx: &App| limits::agent_minutes(item, &given, cx)
+        };
+        let providers = cx.new(|cx| ProvidersView::new(content.clone(), minutes, window, cx));
         let account_page = cx.subscribe(&providers, |this, _, _: &AccountPageChanged, cx| {
             this.provider_detail_scroll
                 .set_offset(point(px(0.), px(0.)));
@@ -738,12 +748,13 @@ impl SettingsPage {
             git_cli,
             scheduled: cx.new(|cx| ScheduledTasksView::new(tasks, cx)),
             providers,
-            skills: custom_skills::view(&content, cx),
-            mcp_servers: mcp_servers::view(cx),
-            hooks: custom_hooks::view(&content, cx),
-            backup: crate::backup::view(cx),
-            source_control: source_control::view(content.clone(), window, cx),
-            new_threads: new_thread_defaults::view(&content, cx),
+            skills: custom_skills::view(&given, &content, cx),
+            mcp_servers: mcp_servers::view(&given, cx),
+            hooks: custom_hooks::view(&given, &content, cx),
+            backup,
+            source_control: source_control::view(given.clone(), content.clone(), window, cx),
+            new_threads: new_thread_defaults::view(&given, &content, cx),
+            given,
             themes: themes::view(cx),
             scroll,
             provider_detail_scroll: ScrollHandle::new(),
@@ -877,7 +888,7 @@ impl SettingsPage {
     /// is not there any more: they were turned off, or another server shows.
     /// It stays there when the section comes back.
     fn leave_hidden_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let workflows = workspace::workflows_are_on(cx);
+        let workflows = self.given.read(cx).runs_workflows();
         if Section::offered(workflows).any(|section| section == self.chosen) {
             return;
         }
@@ -1208,7 +1219,13 @@ impl SettingsPage {
             Item::Conversation(item) => {
                 return conversation_settings::row(item, &conversation(&prefs), cx);
             }
-            Item::Composer(item) => return composer_settings::row(item, &composer(&prefs, cx), cx),
+            Item::Composer(item) => {
+                return composer_settings::row(
+                    item,
+                    &composer(&prefs, self.given.read(cx), cx),
+                    cx,
+                );
+            }
             Item::UnloadTabs => return tern_preview_view::settings::unload_row(cx),
             Item::BrowserData => return tern_preview_view::settings::data_row(cx),
             Item::OpenLinks => {
@@ -1227,17 +1244,17 @@ impl SettingsPage {
             Item::Limits(item) => {
                 return limit_settings::row(
                     item,
-                    server_settings(cx),
-                    workspace::update_server_settings,
+                    self.given.read(cx).settings(),
+                    &self.given.read(cx).asks().update,
                     cx,
                 );
             }
             Item::Workflows(item) => {
-                return workflows::row(item, server_settings(cx), cx);
+                return workflows::row(item, self.given.read(cx), cx);
             }
-            Item::Server(item) => return limits::row(item, cx),
+            Item::Server(item) => return limits::row(item, &self.given, cx),
             Item::Notifications(item) => return tern_notifications_view::settings::row(item, cx),
-            Item::PreventSleep => return power::row(cx),
+            Item::PreventSleep => return power::row(self.given.read(cx), cx),
             Item::GitCli => return self.git_cli.clone().into_any_element(),
             Item::DockerCli => return self.docker_cli.clone().into_any_element(),
             Item::NodePath => return self.node.clone().into_any_element(),
@@ -1275,35 +1292,26 @@ impl SettingsPage {
 
     /// The device settings as they are, for their rows.
     fn devices(&self, prefs: &Prefs, cx: &App) -> device_settings::Settings<'_> {
+        let given = self.given.read(cx);
         device_settings::Settings {
             xcode: &self.xcode,
             auto_float: prefs.auto_float,
             // It is this Mac's server's setting, which the server on screen
             // shows only when it is that one.
-            mac_app_agents: if workspace::on_local_server(cx) {
-                server_settings(cx).map_or(MacAppAgents::Unknown, |settings| {
+            mac_app_agents: if given.on_this_computer(cx) {
+                given.settings().map_or(MacAppAgents::Unknown, |settings| {
                     MacAppAgents::Set(settings.enable_agent_mac_app_access)
                 })
             } else {
                 MacAppAgents::Elsewhere
             },
             save_auto_float: prefs::set_auto_float,
-            save_mac_app_agents: |on, cx| {
-                workspace::update_server_settings(
-                    SettingsPatch {
-                        enable_agent_mac_app_access: Some(on),
-                        ..SettingsPatch::default()
-                    },
-                    cx,
-                )
-            },
+            save_mac_app_agents: given.asks().update.with(|on| SettingsPatch {
+                enable_agent_mac_app_access: Some(on),
+                ..SettingsPatch::default()
+            }),
         }
     }
-}
-
-/// The settings of the server on screen, unknown until it sends them.
-fn server_settings(cx: &App) -> Option<&ServerSettings> {
-    cx.try_global::<ServerSettingsShown>()?.0.as_ref()
 }
 
 /// The conversation's settings as they are, for their rows.
@@ -1333,15 +1341,18 @@ fn conversation(prefs: &Prefs) -> conversation_settings::Settings {
 }
 
 /// The composer's settings as they are, for their rows.
-fn composer(prefs: &Prefs, cx: &App) -> composer_settings::Settings {
+fn composer(prefs: &Prefs, given: &Given, cx: &App) -> composer_settings::Settings {
     composer_settings::Settings {
         continue_markdown_lists: prefs.continue_markdown_lists,
-        suggestions: server_settings(cx).map(|settings| settings.prompt_suggestions_enabled),
+        suggestions: (given.settings()).map(|settings| settings.prompt_suggestions_enabled),
         skills_in_slash_menu: prefs.skills_in_slash_menu,
         follow_up: prefs.follow_up,
         follow_up_shortcut: crate::keymap::symbols_for("composer.sendAlternate", cx),
         save_continue_markdown_lists: prefs::set_continue_markdown_lists,
-        save_suggestions: workspace::set_suggestions,
+        save_suggestions: given.asks().update.with(|on| SettingsPatch {
+            prompt_suggestions_enabled: Some(on),
+            ..SettingsPatch::default()
+        }),
         save_skills_in_slash_menu: prefs::set_skills_in_slash_menu,
         save_follow_up: prefs::set_follow_up,
     }
@@ -1353,7 +1364,7 @@ impl Render for SettingsPage {
         let query = self.search.read(cx).value().to_string();
         let shortcuts = self.shortcuts.read(cx).rows(cx);
         let searchable = searchable(
-            Section::offered(workspace::workflows_are_on(cx)),
+            Section::offered(self.given.read(cx).runs_workflows()),
             |section| [section.title(cx), section.help(cx)],
             |item| match item {
                 Item::Shortcut(index) => {
@@ -1628,11 +1639,12 @@ fn is_search_slash(event: &KeyDownEvent) -> bool {
 mod tests {
     use super::{
         ComposerItem, ConversationItem, DeviceItem, Item, KeyDownEvent, Keystroke, Minutes,
-        Modifiers, Section, ServerItem, ServerSettings, ServerSettingsShown, WorkflowItem,
-        composer_settings, groups, is_search_slash, search, searchable, themes, workspace,
+        Modifiers, Section, ServerItem, WorkflowItem, composer_settings, given, groups,
+        is_search_slash, search, searchable, themes,
     };
     use crate::l10n;
     use gpui_kit::TestAppContext;
+    use tern_protocol::server::ServerSettings;
 
     #[test]
     fn xcode_is_a_device_setting_only_on_macos() {
@@ -1865,9 +1877,8 @@ mod tests {
             for (server, runs) in servers.clone() {
                 cx.update(|cx| {
                     cx.set_global(tern_ui::text::ChosenLocale(Some(locale)));
-                    cx.set_global(ServerSettingsShown(server));
                     let sections = searchable(
-                        Section::offered(workspace::workflows_are_on(cx)),
+                        Section::offered(given::runs_workflows(server.as_ref())),
                         |section| [section.title(cx), section.help(cx)],
                         |item| super::item_texts(item, cx).to_vec(),
                     );
@@ -2110,7 +2121,8 @@ mod tests {
                         keybindings: Overrides::read(Some(&saved), crate::keymap::commands()),
                         ..Prefs::default()
                     });
-                    let shown = super::composer(&crate::prefs::get(cx), cx);
+                    let given = given::Given::new(given::Asks::default());
+                    let shown = super::composer(&crate::prefs::get(cx), &given, cx);
                     let rendered =
                         composer_settings::follow_up_help(shown.follow_up_shortcut.as_deref(), cx);
                     assert_eq!(rendered, suffix.map(|suffix| format!("{help} {suffix}")));
