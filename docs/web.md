@@ -172,7 +172,8 @@ checks each screen for WCAG A and AA at 1440, 820 and 390 px in light and dark.
 Two things are left out, each with its reason beside it: the hidden buttons with
 which Base UI keeps the focus in a dialog in Safari, and the themes' red button.
 `web/e2e/gallery/` has a page of every control and those of [a terminal](#terminal),
-[an editor and a diff](#editor-and-diff) for these tests. No release has them.
+[an editor and a diff](#editor-and-diff) and [a device](#devices) for these tests. No release has
+them.
 
 No browser in these tests has a phone's keyboard, so try a change to the composer,
 the top bar or `useRoomOverKeyboard` in an iOS Simulator too, which opens a server on
@@ -318,6 +319,123 @@ gives a patch and not the two files, and the desktop draws one in a plain color:
 To try a change to either on a phone, open `http://localhost:4320/gallery/editor.html` or
 `diff.html` in an iOS Simulator, served as the [terminal](#terminal)'s page is. Type Korean, take a
 syllable apart with Backspace, and press Enter right after one.
+
+## Devices
+
+`web/src/devices/` has `DeviceScreen`, which shows the screen of a simulator or an emulator and
+takes the user's input on it. No screen has it yet: the right panel of
+[#1904](https://github.com/terndotdev/tern/issues/1904) puts it on one, with the rail, the tools and
+the device's frame around it. `web/e2e/gallery/device.html` has it with a made-up device, whose
+video the page writes itself (`h264.ts` there).
+
+`device-screen.tsx` loads the rest by `import()` once a screen shows, which is 4 KB in gzip. With it
+wired in for a try, the client's main script grew by 2 KB, half of that words. It brings no package.
+
+### What it is handed
+
+Every rule that the desktop has for a device is in `tern-devices`, and none is written here again.
+So the component gets what those rules made, and `tern-web` is to hand it over in this form:
+
+| Prop | What it is | From |
+| --- | --- | --- |
+| `feed` (`feed.ts`) | The video as pieces: a description, a keyframe or a frame between two of them, as bytes and not as JSON | `AvccDemuxer` for a simulator and `AnnexbFeed` for an emulator. `DecodeGate` says which descriptions and frames go on. Each `follow` starts with new ones of both, as its picture has no description yet |
+| `feed.restart()` | The picture lost its place and needs a description and a keyframe | For a simulator the stream is opened anew. An emulator is sent `android_keyframe_request`, again each second until a keyframe is there, as on the desktop. `AnnexbFeed::restart` and a new `DecodeGate` let the description through again |
+| `degrees` | How far the frames are turned | `Turns::rotation` of the feed that shows, as the hub's report can be of the other screen right after a fold. Those of an emulator come upright |
+| `size`, `corners` | The shape before the first frame, and how round it is | `ScreenConfig`, and `ScreenShape::corners` or the radius of `shape_profile` |
+| `input` (`input.ts`) | What takes a finger, a key, text and a paste. Left out while the device takes none | For a simulator `touch_message`, `key_messages` and `paste_message`. For an emulator `android_touch_message`, `input::key`, and `input::text` for text and for a paste |
+| `lost` | The connection is gone for now | The state of the stream |
+
+- **A finger** comes as a place on the picture as it shows, with the degrees that go with it.
+  `frame_point` turns it to the frame. A `cancel`, such as of a finger that the system took away, is
+  for the device an end.
+- **Input that the device does not take** is for the shared code to hold back: a touch while
+  `ScreenConfig::takes_touches` says no, and keys while `keyboard_unavailable` is set, for which `key`
+  answers `false`.
+- **The language of iOS.** The desktop sets it to that of the Mac, as iOS makes the text of the keys
+  (`simulator_typing.rs`). A page is not told what the user types in. So `key` also gets what the
+  keyboard typed, such as ㅎ, and the shared code is to tell Korean from English by that.
+- **A device that folds** has a feed for each screen. Another `feed` is another picture, so the one
+  of the screen before does not stay.
+- **`AvccChunk::Seed` and `End`** are no pieces. The desktop leaves out the first too, and the second
+  means that nothing comes any more.
+
+### The video
+
+It is decoded by [WebCodecs](https://developer.mozilla.org/en-US/docs/Web/API/WebCodecs_API), which
+is in the browser, and drawn on a canvas. The other ways, at the start of 2027:
+
+| | Size in gzip | Works over plain HTTP | Under the policy | Else |
+| --- | --- | --- | --- | --- |
+| WebCodecs | none | No | Nothing to refuse | Gives single frames, so late ones can go |
+| A `<video>` fed with MP4 (`jmuxer` 2.1.4, MIT) | 13 KB | Yes | Its `blob:` address is refused, as no source of media is allowed | Made to play on and not to be current |
+| A decoder in WebAssembly (`tinyh264` 0.0.7, Apache-2.0) | 65 KB | Yes | Allowed | Decodes the baseline profile alone, and a simulator sends the high one. Last changed in 2022 |
+| The hub's MJPEG in an `<img>` | none | Yes | Allowed | Simulators alone, each frame whole, and nothing tells when one came |
+
+**Where it works.** A browser gives WebCodecs only to a page from HTTPS or from `localhost`
+([the specification](https://www.w3.org/TR/webcodecs/) has `SecureContext` on `VideoDecoder`), and
+need not decode H.264 with it:
+
+| Browser | On a computer | On a phone | Why not |
+| --- | --- | --- | --- |
+| Chrome and Edge | from 94 | from 94 | |
+| Other builds of Chromium | some | some | H.264 comes [with Chrome alone](https://www.chromium.org/audio-video/) |
+| Safari | from 16.4 | from 16.4, with every browser of iOS | |
+| Firefox | from 130 | no, only in Nightly | It takes H.264 [from the system](https://developer.mozilla.org/en-US/docs/Web/Media/Guides/Formats/Video_codecs#avc_h.264), which on Linux may have none. On Android [it is off](https://github.com/mozilla-firefox/firefox/blob/main/modules/libpref/init/StaticPrefList.yaml) (`dom.media.webcodecs.enabled`) |
+| Any, over plain HTTP | no | no | The page is not secure |
+
+The versions are those of
+[MDN](https://developer.mozilla.org/en-US/docs/Web/API/VideoDecoder#browser_compatibility).
+
+**What the user sees** in place of the picture:
+
+| When | What it says |
+| --- | --- |
+| Before the first frame | The screen is black with a spinner, as on the desktop |
+| The connection is gone (`lost`) | The last picture, and under it that tern connects again and that input is paused |
+| The video lost its place for over a second | The same, but that no new picture comes |
+| The page came over plain HTTP | To open tern at an HTTPS address |
+| The browser has no `VideoDecoder` | To update it or take another |
+| It has one, but not for this video | To take another |
+| Its decoder failed three times with hardly a picture in between | That it could not be shown, and a button that tries again |
+
+- **Late frames go.** Of the decoded ones only the newest is drawn. Where more than 30 wait for the
+  decoder, all of them go and the picture asks for a keyframe, and a keyframe takes the place of
+  more than 4 that wait (`pace.ts`). A frame builds on the one before it, so they cannot go singly.
+- **After an error** of the decoder it goes on from the next keyframe, which it asks for, since those
+  of an idle simulator can be minutes apart. Nothing that comes before that is decoded.
+- **A page out of sight** follows no video and has no decoder, as the desktop takes none for a screen
+  that is not drawn, and browsers may take a decoder away there. The last picture stays, and the
+  feed is followed anew once the page is back.
+- **Decoders keep frames back** where a video of the high profile does not say that they come in the
+  order they show (`max_num_reorder_frames` in H.264). Safari does, and Chrome may where the
+  computer's own decoder does the work. A simulator's video says so. Whether every emulator's does is
+  to be looked at with the panel, as an idle one would show an old picture otherwise.
+
+### Input
+
+- **One finger.** The desktop sends one, and `tern-devices` has a message for one alone. So a second
+  finger does nothing and the first goes on. A wheel does nothing either, as on the desktop.
+- **A drag** goes on beside the picture, where it stays at the edge. A picture that turns, changes
+  its shape, stops or goes away lifts the finger, since a device holds one that nobody lifts.
+- **Keys for a simulator** go by the desktop's names (`keys.ts`), as iOS makes the text of them. So
+  the picture is no field, in which an input method would take them. On a Korean keyboard a key
+  is the letter at its place. A sign that no US keyboard has, such as é or €, is not typed.
+- **Keys for an emulator** go to a field that nobody sees. What an input method made goes as text
+  once it is done, and keys that type nothing as keys. Such a key and a tap on the picture end the
+  word in the field.
+- **Shortcuts** stay the browser's: with Command on a Mac, with Control elsewhere. A paste goes to
+  the device as text.
+- **Tab is the device's,** so Shift+F6 leaves it, as it does a terminal. Its name says so to a screen
+  reader.
+- **On a phone** no keyboard comes up. The user types on the device's own, by tapping it on the
+  picture. The rail is to have the switch for that of a simulator, as on the desktop.
+
+The tests in a browser need one that decodes H.264. Playwright's Chromium is Chrome's own build and
+does. A WebKit that does not leaves out the tests that need a picture, and says so.
+
+To try a change on a phone, open `http://localhost:4320/gallery/device.html` in an iOS Simulator,
+served as the [terminal](#terminal)'s page is. The line under the buttons says what the device
+heard.
 
 ## Served by tern-server
 
@@ -517,8 +635,8 @@ changed, and draws those in sight.
 - **Words** of the sidebar are in `tern_sidebar::text` ([Text](l10n.md)). What a row says
   comes worded with the row, and the few words that stand by themselves as `Words`. What only
   the web client says, such as how to install it, is in `web/src/status.ts`, the words of
-  a terminal are in `web/src/terminal/text.ts`, and those of the editor and of a diff in
-  `web/src/editor/text.ts`.
+  a terminal are in `web/src/terminal/text.ts`, those of the editor and of a diff in
+  `web/src/editor/text.ts`, and those of a device's screen in `web/src/devices/text.ts`.
 
 ### When the module panics
 
