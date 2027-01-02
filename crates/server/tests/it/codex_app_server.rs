@@ -356,6 +356,7 @@ async fn client() {
             summary: "auto".to_owned(),
             effort: None,
             collaboration_mode: None,
+            additional_context: None,
         })
         .await
         .unwrap();

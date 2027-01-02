@@ -516,6 +516,7 @@ impl Session {
             runtime_policy
                 .get("workspace")
                 .filter(|value| !value.is_null()),
+            runtime_policy["scratch"] == true,
         );
         let resume_session_at = conversation_head(&input["providerThread"])?;
         let resume = input["resume"] == true;
@@ -686,6 +687,7 @@ impl Session {
             workspace: runtime_policy
                 .get("workspace")
                 .filter(|value| !value.is_null()),
+            scratch: runtime_policy["scratch"] == true,
             attachments_dir: Some(&attachments_dir),
             custom_skills_dir: custom_skills_dir.as_deref(),
             settings: Some(&instance_settings),

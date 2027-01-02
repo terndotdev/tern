@@ -330,3 +330,41 @@ async fn a_home_folder_in_a_repository_offers_no_threads_without_a_project() -> 
     assert!(!home.join(".tern").join("scratch").exists());
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_without_a_project_is_told_what_its_folder_is() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let root = tern_server_files::canonicalize(dir.path())?;
+    let (base, home) = (root.join("own"), root.join("home"));
+    std::fs::create_dir_all(&base)?;
+    std::fs::create_dir_all(&home)?;
+    let own = Own::open_with(&base, &base, scratch_tools(&home))?;
+    let mut turns = fake_provider::controlled(&own);
+    let port = serve_on_loopback(own.clone()).await?.port();
+
+    let mut operate = session(&own, port, &["orchestration:operate"]).await?;
+    let ensured = call(&mut operate, 1, ENSURE_SCRATCH, &json!({})).await?;
+    let no_project_id = ensured["value"]["projectId"].clone();
+    let mut launch_input = launch("l-told", json!({ "type": "root" }));
+    launch_input["projectId"] = no_project_id;
+    let launched = call(&mut operate, 2, "orchestration.launchThread", &launch_input).await?;
+    let thread_id = launched["value"]["threadId"]
+        .as_str()
+        .ok_or("no thread id")?
+        .to_owned();
+
+    let started = call(
+        &mut operate,
+        3,
+        "orchestration.dispatchCommand",
+        &crate::common::replay::message(&thread_id, 1),
+    )
+    .await?;
+    assert_eq!(started["_tag"], "Success", "{started}");
+    let turn = tokio::time::timeout(PATIENCE, turns.recv())
+        .await?
+        .ok_or("turn never arrived")?;
+    assert_eq!(turn.input["runtimePolicy"]["scratch"], json!(true));
+    turn.finish("completed").await?;
+    Ok(())
+}

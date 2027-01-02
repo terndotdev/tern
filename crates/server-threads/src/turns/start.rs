@@ -455,6 +455,11 @@ impl Turns {
         if let Some(workspace) = runtime_workspace(&self.checkpoints, &stores).await {
             runtime_policy["workspace"] = workspace;
         }
+        if let Some(project_root) = stores["stores"]["project"]["workspaceRoot"].as_str()
+            && self.is_scratch_root(project_root)
+        {
+            runtime_policy["scratch"] = json!(true);
+        }
         let model_selection = context.run["modelSelection"].clone();
         // `forkBaseline`: the folders' state before the turn, while the session opens. Side
         // chats share the parent's worktree; a snapshot would capture the parent's edits.

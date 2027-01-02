@@ -426,6 +426,10 @@ impl Threads {
             sweeping: tokio::sync::Mutex::new(()),
             delegations_followed: std::sync::atomic::AtomicBool::new(false),
         });
+        turns.set_scratch_location(
+            threads.state_dir.clone(),
+            threads.home().map(std::path::Path::to_path_buf),
+        );
         let weak = Arc::downgrade(&threads);
         turns.set_effects_runner(Box::new(move |thread_id| {
             if let Some(threads) = weak.upgrade() {

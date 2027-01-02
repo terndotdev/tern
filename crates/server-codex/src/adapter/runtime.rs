@@ -860,6 +860,7 @@ impl RuntimeState {
                     },
                 }),
                 effort,
+                additional_context: additional_context(policy),
             })
             .await;
         let started = match started {
@@ -870,6 +871,18 @@ impl RuntimeState {
         state.turn = Some(Turn::new(context, &started.turn));
         Ok(Value::Null)
     }
+}
+
+/// What Codex is told beside the message. Codex keeps the instructions a thread started with, so
+/// what can change from turn to turn, as when a thread becomes a project, goes with each turn.
+fn additional_context(policy: &Value) -> Option<serde_json::Map<String, Value>> {
+    let scratch = tern_server_provider::instructions::build_scratch_instructions(policy);
+    (!scratch.is_empty()).then(|| {
+        serde_json::Map::from_iter([(
+            "tern_scratch".into(),
+            json!({ "kind": "application", "value": scratch }),
+        )])
+    })
 }
 
 fn turn_context(native: &str, input: &Value) -> Result<TurnContext, AdapterError> {
@@ -889,4 +902,22 @@ fn turn_context(native: &str, input: &Value) -> Result<TurnContext, AdapterError
             .ok_or_else(|| failure("Missing Codex turn ordinal."))?,
         access: Access::of(&input["runtimePolicy"]),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use tern_server_provider::instructions::SCRATCH_WORKSPACE_INSTRUCTIONS;
+
+    use super::additional_context;
+
+    #[test]
+    fn a_turn_says_what_the_folder_is_only_without_a_project() {
+        let told = additional_context(&json!({ "cwd": "/scratch/a", "scratch": true })).unwrap();
+        assert_eq!(
+            told["tern_scratch"],
+            json!({ "kind": "application", "value": SCRATCH_WORKSPACE_INSTRUCTIONS })
+        );
+        assert_eq!(additional_context(&json!({ "cwd": "/work/app" })), None);
+    }
 }
