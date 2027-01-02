@@ -43,5 +43,5 @@ test("an icon button that is off does nothing, and its name shows at a rest", as
 	await page.goto("/gallery/");
 	await expect(page.getByRole("button", { name: "Pin" })).toBeDisabled();
 	await page.getByRole("button", { name: "Search" }).hover();
-	await expect(page.locator(".tooltip")).toHaveText("Search");
+	await expect(page.getByText("Search", { exact: true })).toBeVisible();
 });

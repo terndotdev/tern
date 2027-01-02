@@ -144,11 +144,11 @@ test.describe("with text twice as large", () => {
 		const wider = await page.evaluate(() =>
 			[
 				...document.querySelectorAll(
-					"body, .top-bar, .composer, .conversation-scroll",
+					"body, header, form, [data-virtuoso-scroller]",
 				),
 			]
 				.filter((element) => element.scrollWidth > element.clientWidth)
-				.map((element) => element.className),
+				.map((element) => element.tagName),
 		);
 		expect(wider).toEqual([]);
 	});
@@ -184,7 +184,7 @@ test.describe("over a phone's keyboard", () => {
 			);
 		await open(page, server);
 		const bar = page.getByRole("banner");
-		const composer = page.locator(".composer");
+		const composer = page.locator("form");
 		const bottom = async () => {
 			const { y = 0, height = 0 } = (await composer.boundingBox()) ?? {};
 			return Math.round(y + height);
