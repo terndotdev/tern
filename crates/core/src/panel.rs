@@ -78,6 +78,9 @@ pub enum PanelTab {
         host: String,
         id: String,
     },
+    /// The tools of the device that floats over the conversation, without its
+    /// screen. There is one, about the device whose tools were asked for last.
+    DeviceTools,
     /// A window of another Mac app, mirrored and driven from the panel.
     MacApp,
     /// A browser tab, by the number it got as it opened. The panel keeps as

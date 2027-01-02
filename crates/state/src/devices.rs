@@ -148,7 +148,9 @@ impl State {
         match self.panel().tabs().active()? {
             tab @ PanelTab::Device { .. } => DeviceKey::of_tab(tab).map(Source::Device),
             PanelTab::MacApp => Some(Source::MacApp),
-            PanelTab::Tool(_)
+            // The tools of a device on the card are not its screen.
+            PanelTab::DeviceTools
+            | PanelTab::Tool(_)
             | PanelTab::File(_)
             | PanelTab::Files(_)
             | PanelTab::Preview(_)
@@ -157,6 +159,21 @@ impl State {
             | PanelTab::Subagent(_)
             | PanelTab::NewSubagent => None,
         }
+    }
+
+    /// The device that the tab of the tools in the panel on screen is about, if that is open.
+    pub fn tools_device(&self) -> Option<&DeviceKey> {
+        let panel = self.panel();
+        panel.device_tabs().tools(panel.tabs())
+    }
+
+    /// Whether the user sees in the panel that the tools of `source` are open, so that asking
+    /// for them again closes them.
+    pub fn shows_tools(&self, source: &Source) -> bool {
+        let shown = self
+            .tools_device()
+            .filter(|_| self.panel().tabs().is_shown());
+        shown.is_some_and(|device| matches!(source, Source::Device(of) if of == device))
     }
 
     /// The device of the panel on screen whose tab showed last, whether or not the panel

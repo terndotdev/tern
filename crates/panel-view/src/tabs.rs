@@ -307,6 +307,8 @@ fn icon(tab: &PanelTab, shows_file: bool) -> Icon {
     match tab {
         PanelTab::File(_) => IconName::File.into(),
         PanelTab::MacApp => Icon::new(Lucide::AppWindowMac),
+        // As the button that opens it.
+        PanelTab::DeviceTools => Icon::new(Lucide::SlidersHorizontal),
         PanelTab::Terminal(_) => Icon::new(Lucide::SquareTerminal),
         PanelTab::Preview(_) => Icon::new(Lucide::Globe),
         PanelTab::SideChat(_) => Icon::new(Lucide::MessagesSquare),

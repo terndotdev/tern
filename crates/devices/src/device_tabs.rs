@@ -13,6 +13,9 @@ use crate::seat::Identity;
 /// The tab of the list to pick a device from. A panel has one at most.
 pub const LIST: PanelTab = PanelTab::Tool(ToolTab::Device);
 
+/// The tab of the tools of a device on the card. A panel has one at most.
+pub const TOOLS: PanelTab = PanelTab::DeviceTools;
+
 impl DeviceKey {
     /// The device's own tab.
     pub fn tab(&self) -> PanelTab {
@@ -105,6 +108,9 @@ pub struct DeviceTabs {
     /// there after a restart.
     wanted: Vec<Known>,
     coming: Option<Coming>,
+    /// The device that the tab of the tools is about, which goes on with it
+    /// through a restart. It can outlast the tab, and says nothing then.
+    tools: Option<Known>,
 }
 
 impl DeviceTabs {
@@ -147,11 +153,33 @@ impl DeviceTabs {
         });
     }
 
+    /// The device whose tools have the tab in `tabs`, if that is open.
+    pub fn tools(&self, tabs: &Tabs) -> Option<&DeviceKey> {
+        let tools = self.tools.as_ref().filter(|_| tabs.contains(&TOOLS))?;
+        Some(&tools.device)
+    }
+
+    /// Shows the tools of a device in their tab, which were another's before if
+    /// it is open already.
+    pub fn show_tools(&mut self, known: Known, tabs: &mut Tabs, layout: &ToolLayout) {
+        self.tools = Some(known);
+        tabs.open(TOOLS, layout);
+    }
+
+    /// Closes the tab of the tools, unless it is about a device that `floats`.
+    pub fn follow_tools(&mut self, tabs: &mut Tabs, floats: impl Fn(&DeviceKey) -> bool) {
+        if !self.tools(tabs).is_some_and(floats) {
+            self.tools = None;
+            tabs.close(&TOOLS);
+        }
+    }
+
     /// Takes in that `thread` opened a device. An emulator that restarted can
     /// be back with another id.
     pub fn know_again(&mut self, thread: &ThreadId, state: &DeviceServiceState) {
         let coming = self.coming.as_mut().map(|coming| &mut coming.known);
-        for known in self.wanted.iter_mut().chain(coming) {
+        let others = coming.into_iter().chain(&mut self.tools);
+        for known in self.wanted.iter_mut().chain(others) {
             known.follow(thread, state);
         }
     }

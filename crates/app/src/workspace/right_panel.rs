@@ -160,6 +160,8 @@ impl Workspace {
             PanelTab::Terminal(id) => self.close_panel_terminal(id, cx),
             // [`Self::close_panel_tab`] has the state close it.
             PanelTab::Device { .. } => {}
+            // The device goes on floating without them.
+            PanelTab::DeviceTools => {}
             // The list goes with the tab.
             PanelTab::Tool(ToolTab::Device) => {}
             PanelTab::MacApp => {
@@ -377,6 +379,8 @@ impl Workspace {
                 let device = DeviceKey::of_tab(&active)?;
                 self.device_panel(&device)?.clone().into_any_element()
             }
+            // Nothing opens it yet.
+            PanelTab::DeviceTools => return None,
             PanelTab::Tool(ToolTab::Device) => {
                 let (list, _) = self.views()?.devices.as_ref()?;
                 list.clone().into_any_element()
@@ -663,8 +667,10 @@ impl Workspace {
             PanelTab::Files(_) | PanelTab::Tool(ToolTab::Explorer) => {
                 tern_explorer_view::text::t(cx).files.into()
             }
-            PanelTab::Device { .. } => DeviceKey::of_tab(tab)
-                .and_then(|device| self.device_panel(&device))
+            PanelTab::Device { .. } | PanelTab::DeviceTools => DeviceKey::of_tab(tab)
+                .as_ref()
+                .or(self.state.tools_device())
+                .and_then(|device| self.device_panel(device))
                 .map_or_else(
                     || tern_devices_view::text::t(cx).device.into(),
                     |panel| panel.read(cx).name(),

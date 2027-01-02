@@ -19,11 +19,13 @@ pub enum TabKind {
     Conversations,
     /// The devices and the Mac app.
     Screens,
+    /// The tools of a device that floats, which are a narrow column.
+    DeviceTools,
     Docker,
 }
 
 impl TabKind {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Files,
         Self::Browser,
         Self::Changes,
@@ -33,6 +35,7 @@ impl TabKind {
         Self::Terminals,
         Self::Conversations,
         Self::Screens,
+        Self::DeviceTools,
         Self::Docker,
     ];
 
@@ -53,6 +56,7 @@ impl TabKind {
             PanelTab::Device { .. } | PanelTab::MacApp | PanelTab::Tool(ToolTab::Device) => {
                 Self::Screens
             }
+            PanelTab::DeviceTools => Self::DeviceTools,
             PanelTab::Tool(ToolTab::Docker) => Self::Docker,
         }
     }
@@ -69,6 +73,7 @@ impl TabKind {
             Self::Terminals => "terminals",
             Self::Conversations => "conversations",
             Self::Screens => "screens",
+            Self::DeviceTools => "deviceTools",
             Self::Docker => "docker",
         }
     }

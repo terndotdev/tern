@@ -29,6 +29,8 @@ pub enum CardAct {
     ToPanel,
     /// Shows it in a window of its own, or closes that window when it is open.
     ToggleWindow,
+    /// Shows the tools of its device in a tab of the panel, or closes that when it is open.
+    ToggleTools,
     /// Puts the card away, and lets go of what it shows as closing its tab would.
     Close,
 }

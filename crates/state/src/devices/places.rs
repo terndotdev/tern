@@ -6,7 +6,7 @@ use tern_core::panel::PanelTab;
 use tern_core::panel::owners::Owner;
 use tern_devices::DeviceKey;
 use tern_devices::apart::CardAct;
-use tern_devices::device_tabs::{self, Known, LIST};
+use tern_devices::device_tabs::{self, Known, LIST, TOOLS};
 use tern_devices::mini_player::{self, Source};
 use tern_protocol::device::DeviceCloseInput;
 use tern_protocol::ids::ThreadId;
@@ -117,6 +117,30 @@ impl State {
             known.follow(tabs, &devices, opening, |device| {
                 users.opened(&thread.id, device)
             });
+            // After the devices, so that a panel with nothing else stays open for the one
+            // that comes back from the card.
+            known.follow_tools(tabs, |device| {
+                let source = Source::Device(device.clone());
+                screens.cards.floats(thread, &source)
+            });
+        }
+    }
+
+    /// Shows the tools of `device`, which is on the card, in their tab, or closes that where
+    /// it shows them.
+    fn toggle_tools(&mut self, device: DeviceKey) {
+        let Some(thread) = self.selected() else {
+            return;
+        };
+        let known = Known::of(&device, thread, self.said_of_devices());
+        let closes = self.shows_tools(&Source::Device(device));
+        let hidden = self.window.panel_prefs().hidden;
+        let panel = self.on_screen.panels_mut().shown_mut();
+        let (tabs, devices) = panel.tabs_and_devices();
+        if closes {
+            tabs.close(&TOOLS);
+        } else {
+            devices.show_tools(known, tabs, &hidden);
         }
     }
 
@@ -208,6 +232,9 @@ impl State {
                 self.change_tab_here(TabChange::Open(PanelTab::MacApp));
             }
             (CardAct::ToggleWindow, source) => self.toggle_window(source),
+            (CardAct::ToggleTools, Source::Device(device)) => self.toggle_tools(device),
+            // A mirrored window has no tools.
+            (CardAct::ToggleTools, Source::MacApp) => {}
             (CardAct::Close, Source::Device(device)) => self.close_device(&device, out),
             (CardAct::Close, Source::MacApp) => {
                 self.window.screens_mut().cards.close(thread);

@@ -4,12 +4,12 @@
 use std::time::Duration;
 
 use tern_connections::servers::ServerThread;
-use tern_core::panel::PanelTab;
 use tern_core::panel::launcher::Surface;
 use tern_core::panel::owners::Owner;
+use tern_core::panel::{PanelTab, ToolTab};
 use tern_devices::DeviceKey;
 use tern_devices::apart::{Apart, CardAct};
-use tern_devices::device_tabs::LIST;
+use tern_devices::device_tabs::{LIST, TOOLS};
 use tern_devices::mini_player::{Left, Point, Source};
 use tern_devices::seat::RESTART_WAIT;
 use tern_protocol::device::{DevicePlatform, DeviceServiceState, DeviceSession, DeviceSummary};
@@ -385,6 +385,91 @@ fn a_card_stays_where_it_was_dragged_to_until_its_thread_is_gone() {
     window.shell(server, listing(&["a", "b"]));
     window.take(select("a"));
     assert_eq!(window.card(), None);
+}
+
+#[test]
+fn the_tools_of_a_floating_device_have_a_tab_and_leave_its_card() {
+    let (mut window, server) = window();
+    window.devices(server, &[]);
+    window.devices(server, &[("a", "phone"), ("b", "tablet")]);
+    let card = window.state.card().cloned();
+    window.presses_card(screen("phone"), CardAct::ToggleTools);
+    assert_eq!(window.tabs_now(), [TOOLS]);
+    assert!(window.state.panel().tabs().is_active(&TOOLS));
+    assert_eq!(window.state.tools_device(), Some(&device("phone")));
+    assert!(window.state.shows_tools(&screen("phone")));
+    // The card is drawn still, as the panel does not show the device.
+    assert_eq!(window.state.card().cloned(), card);
+    assert_eq!(window.state.screen_in_panel(), None);
+    // An agent that asks for the device hears where it is, and moves nothing.
+    let surface = Surface::Tool(ToolTab::Device);
+    let apart = window.state.shows_apart(&id("a"), surface);
+    assert_eq!(apart, Some(Apart::Card));
+
+    // Another thread has nothing of it.
+    window.take(select("b"));
+    assert!(window.tabs_now().is_empty());
+    assert_eq!(window.state.tools_device(), None);
+    window.take(select("a"));
+    assert!(window.state.shows_tools(&screen("phone")));
+
+    // The same button closes it again.
+    window.presses_card(screen("phone"), CardAct::ToggleTools);
+    assert!(window.tabs_now().is_empty());
+    assert_eq!(window.state.card().cloned(), card);
+
+    // In a panel that is put away nobody sees it, so the button brings it back.
+    window.presses_card(screen("phone"), CardAct::ToggleTools);
+    let slot = window.state.panel().slot();
+    window.take(Input::Panel(PanelChange::In(slot, TabChange::Toggle)));
+    assert!(!window.state.shows_tools(&screen("phone")));
+    window.presses_card(screen("phone"), CardAct::ToggleTools);
+    assert!(window.state.panel().tabs().is_active(&TOOLS));
+}
+
+#[test]
+fn the_tab_of_the_tools_goes_as_its_device_leaves_the_card() {
+    let (mut window, server) = window();
+    window.devices(server, &[]);
+    let open = [("a", "phone"), ("a", "tablet")];
+    let float = |window: &mut Window| {
+        window.devices(server, &open);
+        window.change_devices(DevicesChange::Float(screen("phone")));
+        window.presses_card(screen("phone"), CardAct::ToggleTools);
+        assert_eq!(window.state.tools_device(), Some(&device("phone")));
+    };
+    // Back in the panel, where its own tab comes forward.
+    float(&mut window);
+    window.presses_card(screen("phone"), CardAct::ToPanel);
+    assert!(!window.tabs_now().contains(&TOOLS));
+    assert_eq!(window.state.screen_in_panel(), Some(screen("phone")));
+    // Another device takes the card.
+    float(&mut window);
+    window.change_devices(DevicesChange::Float(screen("tablet")));
+    assert!(!window.tabs_now().contains(&TOOLS));
+    window.presses_card(screen("tablet"), CardAct::ToggleTools);
+    assert_eq!(window.state.tools_device(), Some(&device("tablet")));
+    // It closes, by the user or for good.
+    float(&mut window);
+    window.presses_card(screen("phone"), CardAct::Close);
+    assert!(!window.tabs_now().contains(&TOOLS));
+    window.change_devices(DevicesChange::TurnedOff {
+        thread: window.state.thread_key().unwrap(),
+        device: device("phone"),
+    });
+    window.devices(server, &[]);
+
+    // While it may restart the tab waits as the card does.
+    float(&mut window);
+    window.devices(server, &[]);
+    assert_eq!(window.state.tools_device(), Some(&device("phone")));
+    window.devices(server, &open);
+    assert_eq!(window.state.tools_device(), Some(&device("phone")));
+    window.devices(server, &[]);
+    window.now += RESTART_WAIT;
+    window.take(Input::Woke(Timestamp::UNIX_EPOCH));
+    assert_eq!(window.card(), None);
+    assert!(!window.tabs_now().contains(&TOOLS));
 }
 
 /// It is one for every thread and only on macOS, but where it shows is the same everywhere.
