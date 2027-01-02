@@ -18,12 +18,9 @@ declare module "*/pkg/tern_web.js" {
 		/** Takes an event of `subscribeServerConfig` and gives a `wire$Turn`. */
 		config(event: string, now: number, time: number): string;
 		/** Takes what the server said to the `wire$Call` of this number, and gives a `wire$Turn`. */
-		answer(
-			number: number,
-			said: string | undefined,
-			now: number,
-			time: number,
-		): string;
+		answer(number: number, said: string, now: number, time: number): string;
+		/** Takes the `wire$Failure` of that call. */
+		failed(number: number, failure: string, now: number, time: number): string;
 		/** Takes an item of the stream of this number, one of `wire$Turn.streams`. */
 		streamed(number: number, item: string, now: number, time: number): string;
 		/** Takes that the server ended that stream. */

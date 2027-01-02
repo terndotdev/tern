@@ -46,8 +46,10 @@ pub enum Ask {
     NotPaired {
         problem: Option<String>,
     },
-    /// The browser has a session with the server.
-    SignedIn,
+    /// The browser has a session with the server, which may do more than read where `operates`.
+    SignedIn {
+        operates: bool,
+    },
     /// It has none any more, and nothing of what it saw stays.
     SignedOut,
     Connecting,
@@ -111,6 +113,19 @@ pub enum Ask {
     },
     /// The reader comes near the first row, or asks for the rows before it again.
     Older,
+    /// What the text field of the thread on screen holds now, where an input method may still
+    /// compose some of it. [`Turn::typed`] says what to put there instead.
+    Typed {
+        text: String,
+        composing: bool,
+    },
+    /// The user sends that.
+    Reply,
+    /// They answer an approval by one of its choices.
+    Respond {
+        request: String,
+        decision: Decision,
+    },
     /// The user has the server send the thread on screen again, whose stream ended.
     Reread,
     /// The time of `Turn::wake` has come.
@@ -136,6 +151,9 @@ pub struct Turn {
     /// What the conversation is, and its rows.
     pub talk: Option<Talk>,
     pub said: Option<TalkSplice>,
+    pub composer: Option<Composer>,
+    /// What the text field is to hold in place of what it has.
+    pub typed: Option<String>,
     pub calls: Vec<Call>,
     /// The pages of earlier rows to fetch, which are answered as the calls are.
     pub pages: Vec<Page>,
@@ -190,8 +208,8 @@ pub struct Opened {
     pub status: Option<Said>,
 }
 
-/// What to ask the server. What it says to that, or that it does not, goes to
-/// `Desk::answer` with the number. Of one to follow, each item goes to `Desk::streamed`, and its
+/// What to ask the server. What it says to that goes to `Desk::answer` with the number, and that
+/// it does not do it to `Desk::failed`. Of one to follow, each item goes to `Desk::streamed`, and its
 /// end to `Desk::ended`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -499,9 +517,19 @@ pub struct Queued {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Choice {
-    pub decision: String,
+    pub decision: Decision,
     pub label: String,
     pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Decision {
+    Accept,
+    AcceptForSession,
+    AcceptAlways,
+    Decline,
+    Cancel,
 }
 
 /// The line that several steps stand under.
@@ -579,4 +607,45 @@ pub enum Icon {
     Thread,
     Tool,
     Notice,
+}
+
+/// Why a call brought nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Failure {
+    /// The server did not do it, for this reason.
+    Refused { reason: String },
+    /// The session may not ask for it.
+    Forbidden,
+    /// The connection went, or nothing came in time, so the server may have done it or not.
+    Lost,
+}
+
+/// What the text field of the thread on screen goes by.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Composer {
+    /// Why nothing can be sent now.
+    pub blocked: Option<Blocked>,
+    /// What stands in the empty field while approvals wait, which a message declines.
+    pub declines: Option<String>,
+    /// What the button that sends is called.
+    pub send: String,
+    /// What failed there last, until the user goes on.
+    pub failed: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Blocked {
+    /// The session may only read.
+    ReadOnly,
+    /// The thread is not here yet, or not any more.
+    NotConnected,
+    /// The thread is archived or deleted.
+    PutAway,
+    /// The agent asks a question, which the page cannot answer yet.
+    Question,
+    /// What is typed asks for a side chat, which the page has no place for yet.
+    SideChat,
 }

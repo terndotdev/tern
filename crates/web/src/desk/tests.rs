@@ -22,7 +22,7 @@ impl Page {
     /// One that follows a server with a project and these threads.
     fn with(threads: Vec<ThreadShell>) -> Self {
         let mut page = Self::signed_out(false);
-        page.ask(Ask::SignedIn);
+        page.ask(Ask::SignedIn { operates: true });
         page.ask(Ask::Connected);
         page.list(threads);
         page
@@ -84,7 +84,15 @@ impl Page {
     /// The server says this to a call, or refuses it.
     fn answer(&mut self, call: &Call, said: Option<Value>) -> Turn {
         let said = said.map(|said| said.to_string());
-        let turn = self.desk.answer(call.number, said.as_deref(), self.clock());
+        let clock = self.clock();
+        let turn = match said.as_deref() {
+            Some(said) => self.desk.answer(call.number, said, clock),
+            None => {
+                let reason = String::new();
+                self.desk
+                    .failed(call.number, Failure::Refused { reason }, clock)
+            }
+        };
         self.show(turn)
     }
 
@@ -205,7 +213,7 @@ fn a_code_is_exchanged_once_and_the_form_says_how_that_goes() {
     let form = page.ask(refused).form.unwrap();
     assert_eq!((form.pairing, form.problem), (false, problem));
     assert!(page.ask(pair("CODE")).pair.is_some());
-    let form = page.ask(Ask::SignedIn).form.unwrap();
+    let form = page.ask(Ask::SignedIn { operates: true }).form.unwrap();
     assert_eq!((form.pairing, form.problem), (false, None));
 }
 
@@ -219,7 +227,7 @@ fn signing_out_leaves_nothing_of_the_server() {
     assert!(page.rows.is_empty() && page.desk.cards.is_empty());
 
     // As it is for another session, which the connection of the first says nothing of.
-    let turn = page.ask(Ask::SignedIn);
+    let turn = page.ask(Ask::SignedIn { operates: true });
     assert_eq!(turn.link, Some(Link::Connecting));
     assert_eq!(page.ask(Ask::Connected).link, Some(Link::Loading));
     assert_eq!(page.list(vec![row("b", 1)]).link, Some(Link::Connected));
@@ -229,7 +237,7 @@ fn signing_out_leaves_nothing_of_the_server() {
 #[test]
 fn the_top_bar_names_the_thread_of_the_address_once_it_is_listed() {
     let mut page = Page::signed_out(true);
-    page.ask(Ask::SignedIn);
+    page.ask(Ask::SignedIn { operates: true });
     page.ask(Ask::Connected);
     let go = |thread: &str| Ask::Go {
         thread: Some(thread.into()),

@@ -78,6 +78,34 @@ impl Talk {
         self.thread.as_ref()
     }
 
+    pub fn locale(&self) -> Locale {
+        self.reading.locale
+    }
+
+    /// What the state has of it.
+    pub fn shown(&self) -> &ShownTalk {
+        &self.shown
+    }
+
+    /// Whether the thread is as it is at the server now.
+    pub fn is_there(&self) -> bool {
+        self.reading.thread.synchronized && !self.closed
+    }
+
+    /// Whether the thread is archived or deleted.
+    pub fn is_put_away(&self) -> bool {
+        let projection = self.reading.thread.projection.as_ref();
+        projection.is_some_and(|projection| {
+            let thread = &projection.thread;
+            thread.archived_at.is_some() || thread.deleted_at.is_some()
+        })
+    }
+
+    /// Whether the agent waits for the answer to a question.
+    pub fn asks(&self) -> bool {
+        self.shown.question.is_some()
+    }
+
     /// Goes where the state is, and starts over where the thread is sent anew. Tells whether
     /// that is another thread.
     pub fn follow(&mut self, open: OpenTalk) -> bool {

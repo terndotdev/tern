@@ -18,7 +18,7 @@ use tern_core::server_events::{ConnectionStatus, Event};
 use tern_l10n::Locale;
 use tern_notifications::badge::Badge;
 use tern_notifications::mutes::Mutes;
-use tern_protocol::command::{DISPATCH_COMMAND, DispatchResult};
+use tern_protocol::command::{Command, DISPATCH_COMMAND, DispatchResult};
 use tern_protocol::ids::{ThreadId, TurnItemId};
 use tern_protocol::performance::{self, Mode};
 use tern_protocol::search::{SEARCH_THREADS, SearchThreadsInput, SearchThreadsResult};
@@ -35,13 +35,21 @@ use tern_sidebar::awaited::Origin;
 use tern_sidebar::menus::Change;
 use tern_sidebar::rows::List;
 use tern_state::{
-    Click, GitRequest, Input, Launch, LimitsRequest, Out, Pane, PanelPrefs, Request, Said,
-    ServerId, ServerStatus, SidebarChange, SidebarPrefs, State, Watch, WatchId, route,
+    Click, Compose, Effect, GitRequest, Input, Launch, LimitsRequest, Out, Pane, PanelPrefs,
+    Request, Said, ServerId, ServerStatus, SidebarChange, SidebarPrefs, State, Watch, WatchId,
+    route,
 };
 
 use crate::talk::{Lacks, OffsetAt, Talk};
-use crate::wire::{Ask, Call, Card, Form, Link, Opening, Page, Place, Row, Shelf, Turn, Words};
+use crate::wire::{
+    Ask, Blocked, Call, Card, Composer, Failure, Form, Link, Opening, Page, Place, Row, Shelf,
+    Turn, Words,
+};
 use crate::{left, list};
+
+mod reply;
+
+use reply::{Going, Lost, Typed};
 
 /// What time it is, which every input comes with.
 #[derive(Debug, Clone, Copy)]
@@ -79,6 +87,17 @@ pub struct Desk {
     /// What the page follows of the server, by the number of the call, while it is connected.
     streams: HashMap<u32, Stream>,
     connected: bool,
+    /// Whether the session may do more than read.
+    operates: bool,
+    /// Whether the user works in the page.
+    active: bool,
+    typed: Typed,
+    /// Whether the text field is to hold what `typed` has.
+    puts: bool,
+    composer: Composer,
+    /// The commands that went, by the number of the call, until the server says how that ended.
+    sent: HashMap<u32, Command>,
+    lost: Vec<Lost>,
 }
 
 /// What a stream is of.
@@ -92,6 +111,7 @@ enum Stream {
 /// What is told if the server does not do it, or what it was asked for.
 enum Asked {
     Command(Box<Refused>),
+    Message(Going),
     Messages(String),
     Page(ThreadId, String),
     Item(ThreadId),
@@ -116,31 +136,37 @@ fn locale(korean: bool) -> Locale {
     }
 }
 
+/// How the state of a page begins.
+fn launch(locale: Locale, active: bool, sidebar: SidebarPrefs) -> Launch {
+    Launch {
+        locale,
+        active,
+        drawer_was_open: false,
+        thread_panel_open: false,
+        panel: PanelPrefs {
+            hidden: ToolLayout::default(),
+            mode: PanelMode::Collapsed,
+        },
+        auto_save: true,
+        model_options: RememberedOptions::default(),
+        computer: None,
+        muted: Mutes::default(),
+        unseen: Badge::default(),
+        sidebar,
+        // A page shows no devices.
+        auto_float: false,
+    }
+}
+
 impl Desk {
     /// One that follows no server until the browser has a session.
     pub fn new(opening: Opening, offset: OffsetAt, clock: Clock) -> Self {
         let began = Instant::now();
-        let launch = Launch {
-            locale: locale(opening.korean),
-            active: true,
-            drawer_was_open: false,
-            thread_panel_open: false,
-            panel: PanelPrefs {
-                hidden: ToolLayout::default(),
-                mode: PanelMode::Collapsed,
-            },
-            auto_save: true,
-            model_options: RememberedOptions::default(),
-            computer: None,
-            muted: Mutes::default(),
-            unseen: Badge::default(),
-            sidebar: SidebarPrefs {
-                collapsed: opening.folded.into_iter().collect(),
-                ..SidebarPrefs::default()
-            },
-            // A page shows no devices.
-            auto_float: false,
+        let sidebar = SidebarPrefs {
+            collapsed: opening.folded.into_iter().collect(),
+            ..SidebarPrefs::default()
         };
+        let launch = launch(locale(opening.korean), true, sidebar);
         Self {
             state: State::new(launch, began + clock.now),
             began,
@@ -165,6 +191,18 @@ impl Desk {
             talk: Talk::nothing(locale(opening.korean), offset),
             streams: HashMap::new(),
             connected: false,
+            operates: false,
+            active: true,
+            typed: Typed::nothing(),
+            puts: false,
+            composer: Composer {
+                blocked: Some(Blocked::ReadOnly),
+                declines: None,
+                send: String::new(),
+                failed: None,
+            },
+            sent: HashMap::new(),
+            lost: Vec::new(),
         }
     }
 
@@ -177,14 +215,20 @@ impl Desk {
                 let steps = [Step::Pairing(false), Step::Say(problem)];
                 return self.take(steps.map(Input::ConnectForm), clock);
             }
-            Ask::SignedIn => return self.sign_in(clock),
+            Ask::SignedIn { operates } => {
+                self.operates = operates;
+                return self.sign_in(clock);
+            }
             Ask::SignedOut => return self.sign_out(clock),
             Ask::Connecting => return self.linked(ConnectionStatus::Connecting, clock),
             Ask::Connected => return self.linked(ConnectionStatus::Connected, clock),
             Ask::Disconnected { reason } => {
                 return self.linked(ConnectionStatus::Disconnected(reason), clock);
             }
-            Ask::Active { active } => Input::Activated(active),
+            Ask::Active { active } => {
+                self.active = active;
+                Input::Activated(active)
+            }
             Ask::Open { thread } => Input::Sidebar(SidebarChange::Clicked {
                 thread: ThreadId(thread),
                 click: Click::Open,
@@ -264,6 +308,11 @@ impl Desk {
                 self.follow_conversation(&mut turn);
                 return self.turn(turn, clock);
             }
+            Ask::Typed { text, composing } => return self.typed(text, composing, clock),
+            Ask::Reply => return self.reply(clock),
+            Ask::Respond { request, decision } => {
+                return self.respond(request, decision, clock);
+            }
             Ask::Woke => Input::Woke(time),
         };
         self.take([input], clock)
@@ -284,52 +333,75 @@ impl Desk {
         self.said(event, clock)
     }
 
-    /// Takes in what the server said to the call with this number, or that it refused it
-    /// or can no longer answer.
-    pub fn answer(&mut self, number: u32, said: Option<&str>, clock: Clock) -> Turn {
+    /// Takes in what the server said to the call with this number.
+    pub fn answer(&mut self, number: u32, said: &str, clock: Clock) -> Turn {
+        self.answered(number, Ok(said), clock)
+    }
+
+    /// Takes in that the server did not do what the call with this number asked.
+    pub fn failed(&mut self, number: u32, failure: Failure, clock: Clock) -> Turn {
+        self.answered(number, Err(failure), clock)
+    }
+
+    fn answered(&mut self, number: u32, said: Result<&str, Failure>, clock: Clock) -> Turn {
         fn read<T: DeserializeOwned>(said: Option<&str>) -> Option<T> {
             said.and_then(|said| serde_json::from_str(said).ok())
         }
-        let event = match self.asked.remove(&number) {
-            Some(Asked::Command(refused)) => match (read(said), &refused.command) {
-                (Some(DispatchResult { sequence }), Some(command)) => {
-                    Event::CommandTaken(command.clone(), sequence)
-                }
-                // The page knows no reason to give.
-                _ => Event::CommandFailed(*refused, String::new()),
-            },
-            Some(Asked::Messages(query)) => match read(said) {
+        let Some(asked) = self.asked.remove(&number) else {
+            return self.turn(Turn::empty(), clock);
+        };
+        if let Some(command) = self.sent.remove(&number) {
+            let failure = match said {
+                Ok(said) => match (read(Some(said)), asked) {
+                    (Some(DispatchResult { sequence }), Asked::Message(going)) => {
+                        return self.went(going, sequence, clock);
+                    }
+                    (Some(DispatchResult { sequence }), _) => {
+                        let taken = Event::CommandTaken(command.id().clone(), sequence);
+                        return self.said(taken, clock);
+                    }
+                    // It took the command, and says so in a way that only a newer page reads.
+                    (None, _) => return self.turn(Turn::empty(), clock),
+                },
+                Err(failure) => failure,
+            };
+            return self.not_done(asked, command, failure, clock);
+        }
+        let said = said.ok();
+        let event = match asked {
+            Asked::Messages(query) => match read(said) {
                 Some(SearchThreadsResult { matches }) => Event::SearchResults(query, matches),
                 // The list stays with what its titles have, as on the desktop.
                 None => return self.turn(Turn::empty(), clock),
             },
-            Some(Asked::Page(thread, cursor)) => {
+            Asked::Page(thread, cursor) => {
                 self.talk.page_came(&thread, &cursor, read(said));
                 return self.take([], clock);
             }
-            Some(Asked::Item(thread)) => {
+            Asked::Item(thread) => {
                 // One that is gone, or did not come, leaves the step as the stream has it.
                 if let Some(GetTurnItemResult { item: Some(item) }) = read(said) {
                     self.talk.item_came(&thread, item);
                 }
                 return self.take([], clock);
             }
-            Some(Asked::Limits) => Event::LimitsRefreshed(match said {
+            Asked::Limits => Event::LimitsRefreshed(match said {
                 Some(_) => Ok(()),
                 // The page knows no reason to give.
                 None => Err(String::new()),
             }),
-            Some(Asked::Status {
+            Asked::Status {
                 request,
                 folder: cwd,
                 branch_alone: local_only,
-            }) => Event::GitStatus {
+            } => Event::GitStatus {
                 request,
                 cwd,
                 local_only,
                 result: read(said).ok_or_else(String::new),
             },
-            None => return self.turn(Turn::empty(), clock),
+            // These are commands.
+            Asked::Command(_) | Asked::Message(_) => return self.turn(Turn::empty(), clock),
         };
         self.said(event, clock)
     }
@@ -387,6 +459,7 @@ impl Desk {
         self.connected = status == ConnectionStatus::Connected;
         let mut turn = Turn::empty();
         self.follow_conversation(&mut turn);
+        self.send_again(&mut turn);
         let (input, _) = route(self.server, Event::Status(status), true, clock.time);
         self.take_into(turn, input, clock)
     }
@@ -459,11 +532,20 @@ impl Desk {
     }
 
     fn sign_out(&mut self, clock: Clock) -> Turn {
+        // Another state has no draft, search or thread of who was signed in.
+        let sidebar = self.state.sidebar_prefs().clone();
+        let launch = launch(self.talk.locale(), self.active, sidebar);
+        self.state = State::new(launch, self.began + clock.now);
         self.asked.clear();
+        self.sent.clear();
+        self.lost.clear();
+        self.streams.clear();
         self.link = None;
-        let search = Input::Sidebar(SidebarChange::Search(String::new()));
-        let dropped = Input::ServerDropped(self.origin.clone());
-        self.take([Input::ServerLeft, dropped, search], clock)
+        self.connected = false;
+        self.operates = false;
+        self.typed = Typed::nothing();
+        self.puts = true;
+        self.take([], clock)
     }
 
     /// What the menu of a row changes, by the same commands as the desktop's.
@@ -489,15 +571,19 @@ impl Desk {
     ) -> Turn {
         let now = self.began + clock.now;
         for input in inputs {
-            let out = self.state.apply(input, now);
-            self.carry_out(out, &mut turn);
+            self.hear(input, now, &mut turn);
         }
         self.go_on_with_talk(now, &mut turn);
+        self.go_on_with_draft(now, &mut turn);
         if self.state.lags() {
-            let out = self.state.apply(Input::UpdateEnded(clock.time), now);
-            self.carry_out(out, &mut turn);
+            self.hear(Input::UpdateEnded(clock.time), now, &mut turn);
         }
         self.turn(turn, clock)
+    }
+
+    fn hear(&mut self, input: Input, now: Instant, turn: &mut Turn) {
+        let out = self.state.apply(input, now);
+        self.carry_out(out, turn);
     }
 
     /// Has the conversation go where the state is, and tells the state what it says of itself.
@@ -511,8 +597,7 @@ impl Desk {
             return;
         }
         for change in told {
-            let out = self.state.apply(Input::Talk(change), now);
-            self.carry_out(out, turn);
+            self.hear(Input::Talk(change), now, turn);
         }
         self.show_talk();
     }
@@ -540,17 +625,19 @@ impl Desk {
             self.request(request, turn);
         }
         for effect in effects {
+            self.field(&effect);
             turn.leave(left::effect(&effect));
         }
-        turn.leave(reply.map(|_| "reply"));
+        turn.leave(reply.and_then(|reply| self.field_reply(reply)));
     }
 
     fn request(&mut self, request: Request, turn: &mut Turn) {
         match request {
             Request::Dispatch { command, .. } => {
                 let asked = Asked::Command(Box::new(Refused::of(&command)));
-                self.call(asked, DISPATCH_COMMAND, command, turn);
+                self.dispatch(asked, *command, turn);
             }
+            Request::Send { send, .. } => self.send(send, turn),
             Request::SearchMessages { query, .. } => {
                 let input = SearchThreadsInput {
                     query: query.clone(),
@@ -647,6 +734,9 @@ impl Desk {
         }
         self.cards = cards;
         (turn.talk, turn.said) = self.talk.turn(clock.time);
+        turn.typed = self.put_now();
+        let composer = self.composer_now();
+        turn.composer = another(&mut self.composer, composer);
         let wake = self.state.wakes().earliest();
         turn.wake = wake.duration_since(self.began).as_secs_f64() * 1000.;
         turn
@@ -694,6 +784,8 @@ impl Turn {
             cards: Vec::new(),
             talk: None,
             said: None,
+            composer: None,
+            typed: None,
             calls: Vec::new(),
             pages: Vec::new(),
             streams: Vec::new(),

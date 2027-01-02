@@ -30,8 +30,10 @@ export class RpcError extends Error {
 			| "protocol"
 			| "forbidden",
 		readonly requiredPermission?: string,
+		/** What the server said of it. */
+		readonly reason?: string,
 	) {
-		super(kind);
+		super(reason ?? kind);
 	}
 }
 
@@ -131,7 +133,11 @@ export class RpcConnection {
 					else if (exit?._tag === "Failure" && Array.isArray(exit.cause)) {
 						const causes: Array<{
 							_tag?: string;
-							error?: { _tag?: string; requiredPermission?: unknown };
+							error?: {
+								_tag?: string;
+								requiredPermission?: unknown;
+								message?: unknown;
+							};
 						} | null> = exit.cause;
 						const tagged = causes.find((cause) => cause?._tag === "Fail");
 						const kind =
@@ -143,6 +149,7 @@ export class RpcConnection {
 										? "interrupted"
 										: "protocol";
 						const permission = tagged?.error?.requiredPermission;
+						const reason = tagged?.error?.message;
 						this.finish(
 							id,
 							new RpcError(
@@ -150,6 +157,7 @@ export class RpcConnection {
 								kind === "forbidden" && typeof permission === "string"
 									? permission
 									: undefined,
+								typeof reason === "string" && reason ? reason : undefined,
 							),
 						);
 					} else throw new RpcError("protocol");

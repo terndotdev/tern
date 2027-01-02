@@ -56,7 +56,7 @@ function open() {
 		fold: nothing,
 		again: nothing,
 	});
-	desk.ask({ kind: "signedIn" });
+	desk.ask({ kind: "signedIn", operates: true });
 	return desk;
 }
 

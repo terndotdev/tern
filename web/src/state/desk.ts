@@ -6,6 +6,8 @@ import type {
 	wire$Ask as Ask,
 	wire$Call as Call,
 	wire$Card as Card,
+	wire$Composer as Composer,
+	wire$Failure as Failure,
 	wire$Form as Form,
 	wire$Link as Link,
 	wire$Opening as Opening,
@@ -39,14 +41,20 @@ export type View = {
 	/** The conversation of the thread on screen. */
 	talk: Talk;
 	said: readonly TalkRow[];
+	composer: Composer;
+	/** What the text field is to hold, another object each time that the state puts something there. */
+	typed: { readonly text: string };
 };
+
+/** What came of a call. */
+export type Answer = { said: unknown } | { failure: Failure };
 
 /** What the state has the page do. */
 export type Carries = {
-	/** Asks the server. What that says goes to `answer`, or nothing where it does not. */
-	call: (call: Call, answer: (said?: unknown) => void) => void;
+	/** Asks the server. What that says goes to `answer`, or why it did not do it. */
+	call: (call: Call, answer: (answer: Answer) => void) => void;
 	/** Fetches earlier rows of a conversation, which go to `answer` as what a call gets does. */
-	page: (page: Page, answer: (said?: unknown) => void) => void;
+	page: (page: Page, answer: (answer: Answer) => void) => void;
 	/**
 	 * Follows this until `stop` of its number, or the connection ends. Each item goes to `item`,
 	 * and `end` hears that the server ended it.
@@ -80,6 +88,8 @@ const nothing: View = {
 		older: { kind: "nothing" },
 	},
 	said: [],
+	composer: { blocked: "readOnly", declines: null, send: "", failed: null },
+	typed: { text: "" },
 };
 
 /**
@@ -110,6 +120,8 @@ export class Desk {
 	/** What the state was told that it does not tell back, for the next one. */
 	private readonly told = {
 		signedIn: false,
+		operates: false,
+		typed: "",
 		link: { kind: "connecting" } as Ask,
 		active: true,
 		query: "",
@@ -179,17 +191,22 @@ export class Desk {
 		switch (ask.kind) {
 			case "signedIn":
 				told.signedIn = true;
+				told.operates = ask.operates;
 				told.link = { kind: "connecting" };
 				break;
 			case "signedOut":
 				told.signedIn = false;
 				told.query = "";
+				told.typed = "";
 				this.cards.clear();
 				break;
 			case "connecting":
 			case "connected":
 			case "disconnected":
 				told.link = ask;
+				break;
+			case "typed":
+				told.typed = ask.text;
 				break;
 			case "active":
 				told.active = ask.active;
@@ -227,8 +244,11 @@ export class Desk {
 			Math.max(0, turn.wake - performance.now()),
 		);
 		const { form, link, place, list, noneMatch, talk, said } = turn;
+		const { composer, typed } = turn;
+		if (typed !== null) this.told.typed = typed;
 		for (const card of turn.cards) this.cards.set(card.thread, card);
-		if (form || link || place || list || noneMatch !== null || talk || said)
+		const parts = [form, link, place, list, noneMatch, talk, said];
+		if ([...parts, composer, typed].some((part) => part !== null))
 			this.now = {
 				form: form ?? this.now.form,
 				link: link ?? this.now.link,
@@ -243,6 +263,8 @@ export class Desk {
 							...this.now.said.slice(said.start + said.removed),
 						]
 					: this.now.said,
+				composer: composer ?? this.now.composer,
+				typed: typed === null ? this.now.typed : { text: typed },
 			};
 		if (this.now.link.kind === "connected") this.before = undefined;
 		this.publish(turn.cards.length > 0);
@@ -260,12 +282,12 @@ export class Desk {
 		for (const call of turn.calls)
 			this.carries.call(
 				call,
-				ours((said?: unknown) => this.answer(call.number, said)),
+				ours((answer: Answer) => this.answer(call.number, answer)),
 			);
 		for (const page of turn.pages)
 			this.carries.page(
 				page,
-				ours((said?: unknown) => this.answer(page.number, said)),
+				ours((answer: Answer) => this.answer(page.number, answer)),
 			);
 		for (const stream of turn.ended) this.stop(stream);
 		for (const stream of turn.streams) {
@@ -279,9 +301,12 @@ export class Desk {
 		if (turn.pair !== null) this.carries.pair(turn.pair);
 	}
 
-	private answer(number: number, said?: unknown) {
-		const text = said === undefined ? undefined : JSON.stringify(said);
-		this.take((core, now, time) => core.answer(number, text, now, time));
+	private answer(number: number, answer: Answer) {
+		this.take((core, now, time) =>
+			"said" in answer
+				? core.answer(number, JSON.stringify(answer.said ?? null), now, time)
+				: core.failed(number, JSON.stringify(answer.failure), now, time),
+		);
 	}
 
 	private streamed(number: number, item: unknown) {
@@ -350,7 +375,9 @@ export class Desk {
 			this.publish();
 			return;
 		}
-		const { signedIn, link, active, query, sight } = { ...this.told };
+		const { signedIn, operates, typed, link, active, query, sight } = {
+			...this.told,
+		};
 		this.before = signedIn ? was : undefined;
 		this.kept = signedIn ? { talk: was.talk, said: was.said } : undefined;
 		this.now = nothing;
@@ -358,7 +385,11 @@ export class Desk {
 		if (was.form.problem !== null)
 			asks.push({ kind: "notPaired", problem: was.form.problem });
 		if (signedIn) {
-			asks.push({ kind: "signedIn" }, { kind: "go", thread: was.place.thread });
+			asks.push(
+				{ kind: "signedIn", operates },
+				{ kind: "go", thread: was.place.thread },
+				{ kind: "typed", text: typed, composing: false },
+			);
 			for (const row of was.rows)
 				if (row.kind === "shelf" && row.open)
 					asks.push({ kind: "unfold", shelf: row.shelf });

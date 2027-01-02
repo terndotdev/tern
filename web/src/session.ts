@@ -13,9 +13,11 @@ import {
 	fullShell,
 	ReconnectingRpc,
 	type RpcConnection,
+	RpcError,
 	shellMethod,
 } from "./rpc";
 import { broken, type Carries, Desk } from "./state/desk";
+import type { wire$Failure as Failure } from "./state/generated";
 
 function readSession() {
 	try {
@@ -100,6 +102,22 @@ function readFolded(): string[] {
 	}
 }
 
+/** What a call that failed leaves known. */
+function failureOf(error: unknown): Failure {
+	if (!(error instanceof RpcError))
+		return { kind: "refused", reason: String(error) };
+	switch (error.kind) {
+		case "closed":
+		case "timeout":
+		case "interrupted":
+			return { kind: "lost" };
+		case "forbidden":
+			return { kind: "forbidden" };
+		default:
+			return { kind: "refused", reason: error.message };
+	}
+}
+
 /** An open socket, and how whoever follows the server over it has it begin anew or stay. */
 type Line = { rpc: RpcConnection; restart: () => void; ready: () => void };
 
@@ -147,22 +165,25 @@ export class Session {
 							call.method as "orchestration.searchThreads",
 							call.input as never,
 						);
-				if (!asked) answer();
+				if (!asked) answer({ failure: { kind: may ? "lost" : "forbidden" } });
 				else
-					asked.then(answer, (error) => {
-						console.error(`${call.method} failed:`, error);
-						answer();
-					});
+					asked.then(
+						(said) => answer({ said }),
+						(error) => {
+							console.error(`${call.method} failed:`, error);
+							answer({ failure: failureOf(error) });
+						},
+					);
 			},
 			page: ({ thread, cursor }, answer) => {
 				const { token } = this.held;
-				if (!token) answer();
+				if (!token) answer({ failure: { kind: "lost" } });
 				else
 					earlierRows(thread, cursor, token, this.leaves.signal).then(
-						answer,
+						(said) => answer({ said }),
 						(error) => {
 							console.error("Earlier rows did not come:", error);
-							answer();
+							answer({ failure: { kind: "lost" } });
 						},
 					);
 			},
@@ -322,7 +343,7 @@ export class Session {
 
 	private begin(token: string, canOperate: boolean) {
 		if (this.held.signedIn) this.end(null);
-		this.desk.ask({ kind: "signedIn" });
+		this.desk.ask({ kind: "signedIn", operates: canOperate });
 		this.hold({ signedIn: true, token, canOperate });
 		this.connect();
 	}

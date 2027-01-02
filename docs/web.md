@@ -499,8 +499,16 @@ with both clocks, and gives a `Turn`:
   whether it has earlier rows, and the rows that changed. `tern_conversation::reading` says
   which rows there are, for the desktop as well. What a step has to show crosses only while
   it is open.
+- **What the user types to that thread.** The page says what its text field holds each time that
+  changes. The state keeps a draft for each thread while the page is open, and a `Turn` says
+  what the field is to hold in place of that: nothing once it was sent, or what did not go,
+  under what was typed since. It waits while an input method composes.
+- **Why nothing can be sent now**, by kind. The page has the words for it, as the desktop is never
+  in most of these: a session that only reads, or a question and a side chat, which the page has no
+  place for yet.
 - **The calls to make to the server**, each with a number. Its answer comes back by that
-  number, and the state takes it in. So the page knows no method by name. What to follow comes
+  number, or why there is none. A command whose end nobody knows, as the connection went, goes again
+  on the next one with the same id, by which the server takes it once. So the page knows no method by name. What to follow comes
   the same way, each item and the end go back by the number, and a connection that comes back is
   asked for all of it anew. A page of earlier rows comes over HTTP and not by a call.
 - **When to look again**, for the times on screen and what waits.
@@ -688,6 +696,7 @@ one. WebKit does not say what scripts hold. The page was never held up for more 
 | The same later that day, with #1951 to #1979 | 2.01 MB | 789 KB | 581 KB |
 | With the web client on it (#1901) | 2.04 MB | 802 KB | 590 KB |
 | With the conversation (#1901) | 3.21 MB | 1,240 KB | 889 KB |
+| With what is typed and sent (#1901) | 3.26 MB | 1,256 KB | 900 KB |
 | For the least size (`"z"`), before the conversation | 1.68 MB | 657 KB | |
 | The module a day before, without the steps of #1567 from #1576 to #1583 | 1.58 MB | 598 KB | 446 KB |
 | The scripts of this page, for comparison | 306 KB | 97 KB | |

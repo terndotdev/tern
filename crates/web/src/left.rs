@@ -1,13 +1,14 @@
 //! The names of what the state asks for that the page does not carry out yet. Each is
 //! listed, so a new one is thought of here as it comes.
 
-use tern_state::{Effect, GitRequest, LimitsRequest, Request, Watch};
+use tern_state::{Compose, Effect, GitRequest, LimitsRequest, Pane, Request, Watch};
 
 /// `None` for what the page does.
 pub fn request(request: &Request) -> Option<&'static str> {
     Some(match request {
         // Which thread the page follows goes by what the state has on screen.
         Request::Dispatch { .. }
+        | Request::Send { .. }
         | Request::SearchMessages { .. }
         | Request::FollowConversation { .. }
         | Request::Watch {
@@ -33,7 +34,6 @@ pub fn request(request: &Request) -> Option<&'static str> {
         Request::Limits { .. } => "limits",
         Request::Accounts(..) => "accounts",
         Request::ClaudeSetup { .. } => "claudeSetup",
-        Request::Send { .. } => "send",
         Request::LoadAttachment { .. } => "loadAttachment",
         Request::ReadFile { .. } => "readFile",
         Request::SearchFiles { .. } => "searchFiles",
@@ -54,6 +54,11 @@ pub fn effect(effect: &Effect) -> Option<&'static str> {
     Some(match effect {
         // The card that is selected says it, and the page has neither a panel nor a thread.
         Effect::Moved | Effect::PanelCame(_) => return None,
+        // The text field of the page hears these.
+        Effect::Compose(Compose {
+            pane: Pane::Main, ..
+        })
+        | Effect::DraftBack(Pane::Main) => return None,
         Effect::PanelTaken { .. } => "panelTaken",
         Effect::BesideMoved => "besideMoved",
         Effect::SideChatEnded { .. } => "sideChatEnded",

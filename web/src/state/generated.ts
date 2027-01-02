@@ -2,13 +2,14 @@
 
 export type JsonValue = null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 
-export type wire$Ask = ({ "kind": "pair"; } & ({ "typed": string; })) | ({ "kind": "notPaired"; } & ({ "problem"?: string | null; })) | { "kind": "signedIn"; } | { "kind": "signedOut"; } | { "kind": "connecting"; } | { "kind": "connected"; } | ({ "kind": "disconnected"; } & ({ "reason": string; })) | ({ "kind": "active"; } & ({ "active": boolean; })) | ({ "kind": "open"; } & ({ "thread": string; })) | ({ "kind": "go"; } & ({ "thread"?: string | null; })) | ({ "kind": "pin"; } & ({ "thread": string; })) | ({ "kind": "unpin"; } & ({ "thread": string; })) | ({ "kind": "settle"; } & ({ "thread": string; })) | ({ "kind": "unsettle"; } & ({ "thread": string; })) | ({ "kind": "fold"; } & ({ "group": string; })) | ({ "kind": "unfold"; } & ({ "shelf": wire$Shelf; })) | ({ "kind": "search"; } & ({ "query": string; "composing": boolean; })) | ({ "kind": "sight"; } & ({ "start": number; "end": number; })) | ({ "kind": "foldTurn"; } & ({ "turn": string; })) | ({ "kind": "foldSteps"; } & ({ "group": string; })) | ({ "kind": "foldStep"; } & ({ "step": string; })) | { "kind": "older"; } | { "kind": "reread"; } | { "kind": "woke"; };
+export type wire$Ask = ({ "kind": "pair"; } & ({ "typed": string; })) | ({ "kind": "notPaired"; } & ({ "problem"?: string | null; })) | ({ "kind": "signedIn"; } & ({ "operates": boolean; })) | { "kind": "signedOut"; } | { "kind": "connecting"; } | { "kind": "connected"; } | ({ "kind": "disconnected"; } & ({ "reason": string; })) | ({ "kind": "active"; } & ({ "active": boolean; })) | ({ "kind": "open"; } & ({ "thread": string; })) | ({ "kind": "go"; } & ({ "thread"?: string | null; })) | ({ "kind": "pin"; } & ({ "thread": string; })) | ({ "kind": "unpin"; } & ({ "thread": string; })) | ({ "kind": "settle"; } & ({ "thread": string; })) | ({ "kind": "unsettle"; } & ({ "thread": string; })) | ({ "kind": "fold"; } & ({ "group": string; })) | ({ "kind": "unfold"; } & ({ "shelf": wire$Shelf; })) | ({ "kind": "search"; } & ({ "query": string; "composing": boolean; })) | ({ "kind": "sight"; } & ({ "start": number; "end": number; })) | ({ "kind": "foldTurn"; } & ({ "turn": string; })) | ({ "kind": "foldSteps"; } & ({ "group": string; })) | ({ "kind": "foldStep"; } & ({ "step": string; })) | { "kind": "older"; } | ({ "kind": "typed"; } & ({ "text": string; "composing": boolean; })) | { "kind": "reply"; } | ({ "kind": "respond"; } & ({ "request": string; "decision": wire$Decision; })) | { "kind": "reread"; } | { "kind": "woke"; };
 export type wire$Badge = ({ "kind": "project"; } & ({
   "text": string;
   "light": string;
   "dark": string;
 })) | { "kind": "noProject"; };
 export type wire$Blank = { "kind": "loading"; } | ({ "kind": "notLoaded"; } & ({ "words": string; })) | ({ "kind": "noMessages"; } & ({ "words": string; }));
+export type wire$Blocked = "readOnly" | "notConnected" | "putAway" | "question" | "sideChat";
 export type wire$Call = {
   "number": number;
   "method": string;
@@ -23,11 +24,19 @@ export type wire$Card = {
   "lines": Array<wire$Line>;
 };
 export type wire$Choice = {
-  "decision": string;
+  "decision": wire$Decision;
   "label": string;
   "warning": string | null;
 };
+export type wire$Composer = {
+  "blocked": wire$Blocked | null;
+  "declines": string | null;
+  "send": string;
+  "failed": string | null;
+};
+export type wire$Decision = "accept" | "acceptForSession" | "acceptAlways" | "decline" | "cancel";
 export type wire$Detail = ({ "kind": "note"; } & ({ "words": string; })) | ({ "kind": "prose"; } & ({ "text": string; })) | ({ "kind": "code"; } & ({ "text": string; })) | ({ "kind": "diff"; } & ({ "text": string; }));
+export type wire$Failure = ({ "kind": "refused"; } & ({ "reason": string; })) | { "kind": "forbidden"; } | { "kind": "lost"; };
 export type wire$Form = { "pairing": boolean; "problem": string | null; };
 export type wire$Icon = "thinking" | "command" | "read" | "edit" | "search" | "web" | "mcp" | "agent" | "thread" | "tool" | "notice";
 export type wire$Item = { "kind": "title"; } | ({ "kind": "projectIcon"; } & ({ "badge": wire$Badge; "pin": boolean; })) | ({ "kind": "projectName"; } & ({ "name": string; })) | ({ "kind": "environment"; } & ({ "name": string; })) | ({ "kind": "branch"; } & ({ "name": string; })) | ({ "kind": "pullRequests"; } & ({ "label": string; })) | ({ "kind": "agent"; } & ({ "mark": wire$Mark; })) | ({ "kind": "status"; } & ({ "said": wire$Said; })) | ({ "kind": "ago"; } & ({ "words": string; })) | { "kind": "spacer"; };
@@ -153,6 +162,8 @@ export type wire$Turn = {
   "cards": Array<wire$Card>;
   "talk": wire$Talk | null;
   "said": wire$TalkSplice | null;
+  "composer": wire$Composer | null;
+  "typed": string | null;
   "calls": Array<wire$Call>;
   "pages": Array<wire$Page>;
   "streams": Array<wire$Call>;
