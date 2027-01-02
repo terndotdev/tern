@@ -18,12 +18,12 @@ bytes.workspace = true
 http-body-util.workspace = true
 httpdate = "1"
 hyper.workspace = true
-hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "ring", "tls12"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "tls12"] }
 hyper-util = { workspace = true, features = ["client-proxy"] }
 jiff.workspace = true
 regex = "1"
 rusqlite = { version = "0.44", features = ["bundled"] }
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-native-certs = "0.8"
 rustls-pemfile = "2"
 thiserror.workspace = true

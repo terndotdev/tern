@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use rustls::crypto::CryptoProvider;
-use rustls::crypto::ring::default_provider;
+use rustls::crypto::aws_lc_rs::default_provider;
 use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use rustls::version::{TLS12, TLS13};
 use rustls::{DEFAULT_VERSIONS, NamedGroup, ServerConfig, SupportedProtocolVersion};
@@ -215,6 +215,12 @@ impl Server {
             Ok(_) => Err("tern connected to a server it must not reach".into()),
         }
     }
+}
+
+/// The key exchange a client and the server agreed on.
+fn key_exchange(stream: &TlsStream<TcpStream>) -> Option<NamedGroup> {
+    let (_, session) = stream.get_ref();
+    Some(session.negotiated_key_exchange_group()?.name())
 }
 
 /// One HTTP request, with its body.
@@ -425,6 +431,32 @@ async fn a_server_is_reached_whatever_its_tls_offers() -> TestResult {
         socket.map_err(|error| format!("{offer}: {error}"))?;
         assert!(connected.is_ok(), "{offer}");
     }
+    Ok(())
+}
+
+/// What is recorded today cannot be read with a quantum computer later, where
+/// the server can do the same.
+#[tokio::test]
+async fn requests_and_sockets_prefer_a_post_quantum_key_exchange() -> TestResult {
+    let test = "requests_and_sockets_prefer_a_post_quantum_key_exchange";
+    if !alone(test, AUTHORITY, &[])? {
+        return Ok(());
+    }
+    let server = Server::start().await?;
+    let address = format!("https://localhost:{}", server.port);
+    let post_quantum = Some(NamedGroup::X25519MLKEM768);
+
+    // The server closes after the handshake, so the pairing itself fails.
+    let agreed = async { server.accept().await.map(|stream| key_exchange(&stream)) };
+    let (_, agreed) = tokio::join!(pair(address), agreed);
+    assert_eq!(agreed?, post_quantum, "a request");
+
+    let endpoint = Endpoint {
+        origin: format!("wss://localhost:{}", server.port),
+        bearer_token: "session".into(),
+    };
+    let (_connected, socket) = tokio::join!(Connection::connect(&endpoint), server.socket());
+    assert_eq!(key_exchange(socket?.0.get_ref()), post_quantum, "a socket");
     Ok(())
 }
 

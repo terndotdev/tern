@@ -31,12 +31,6 @@ updates:
       # gpui-kit instead.
       - dependency-name: x11rb
       - dependency-name: oo7
-      # tern's TLS runs on ring. rustls deprecates its ring provider from
-      # 0.23.48, and ureq 3.6 needs that version and builds aws-lc-rs. Drop
-      # both once #1971 has moved tern to aws-lc-rs.
-      - dependency-name: rustls
-      - dependency-name: ureq
-        update-types: ["version-update:semver-minor", "version-update:semver-major"]
     groups:
       # GPUI releases can change its API, so they land apart from routine bumps.
       gpui:
