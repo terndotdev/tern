@@ -60,6 +60,7 @@ jobs:
       lint: ${{ steps.jobs.outputs.lint }}
       bridge: ${{ steps.jobs.outputs.bridge }}
       web: ${{ steps.jobs.outputs.web }}
+      tailnet: ${{ steps.jobs.outputs.tailnet }}
       wasm: ${{ steps.jobs.outputs.wasm }}
       macos: ${{ steps.jobs.outputs.macos }}
       node: ${{ steps.jobs.outputs.node }}
@@ -465,6 +466,28 @@ jobs:
             ./scripts/bundle-web.sh "$RUNNER_TEMP/web"
           node scripts/check-web-module.mjs "$RUNNER_TEMP/web/dist"
 
+  # The Go helper that joins a tailnet (tailnet/), with the Go version and the
+  # modules tailnet/go.mod and go.sum pin: it builds for macOS, Linux and
+  # Windows, and on Linux its tests run it against the control server and relay
+  # of Tailscale's own tests. No step has a Tailscale account or reaches its
+  # network.
+  common-tailnet:
+    needs: changes
+    if: needs.changes.outputs.tailnet == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Without a cache: a build from nothing takes less than the jobs a change
+      # waits for, and the repository's caches are full (docs/ci.md, "Speed").
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tailnet/go.mod
+          cache: false
+      - run: ./scripts/check-tailnet.sh
+
   # tern's Claude adapter (bridge/), with its pinned packages and no
   # upstream: it type checks and its tests pass, it packs with exactly the
   # files it should and no Claude Agent SDK and answers its handshake with and
@@ -514,7 +537,7 @@ jobs:
   # reports "cancelled". The read-only classifier needs the exact GitHub
   # annotation, so an ordinary cancellation cannot request another runner.
   macos-recovery:
-    needs: [changes, common-lint, common-bridge, common-web, common-web-browser, common-wasm, linux-client-clippy, linux-client-test, linux-server, macos, windows-client-clippy, windows-client-test, windows-server-clippy, windows-server-test]
+    needs: [changes, common-lint, common-bridge, common-web, common-web-browser, common-tailnet, common-wasm, linux-client-clippy, linux-client-test, linux-server, macos, windows-client-clippy, windows-client-test, windows-server-clippy, windows-server-test]
     if: >-
       !cancelled() && github.event_name == 'merge_group' && github.run_attempt == '1' &&
       needs.changes.result == 'success' && needs.changes.outputs.pull-head != '' &&
@@ -523,6 +546,7 @@ jobs:
       contains(fromJSON('["success","skipped"]'), needs.common-bridge.result) &&
       contains(fromJSON('["success","skipped"]'), needs.common-web.result) &&
       contains(fromJSON('["success","skipped"]'), needs.common-web-browser.result) &&
+      contains(fromJSON('["success","skipped"]'), needs.common-tailnet.result) &&
       contains(fromJSON('["success","skipped"]'), needs.common-wasm.result) &&
       contains(fromJSON('["success","skipped"]'), needs.linux-client-clippy.result) &&
       contains(fromJSON('["success","skipped"]'), needs.linux-client-test.result) &&
@@ -569,7 +593,7 @@ jobs:
   # The one required status: every job the change needs passed, and the
   # ones it does not need were skipped.
   check:
-    needs: [changes, common-lint, common-bridge, common-web, common-web-browser, common-wasm, linux-client-clippy, linux-client-test, linux-server, macos, windows-client-clippy, windows-client-test, windows-server-clippy, windows-server-test, macos-recovery, macos-retry]
+    needs: [changes, common-lint, common-bridge, common-web, common-web-browser, common-tailnet, common-wasm, linux-client-clippy, linux-client-test, linux-server, macos, windows-client-clippy, windows-client-test, windows-server-clippy, windows-server-test, macos-recovery, macos-retry]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}

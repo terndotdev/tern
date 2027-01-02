@@ -321,6 +321,13 @@ class Rules(unittest.TestCase):
             )
         self.assertTrue(ci_changes.everything(lambda: graph)["wasm"])
 
+    def test_the_tailnet_helper_runs_its_own_job_and_no_crate(self):
+        for path in ("tailnet/main.go", "tailnet/go.sum", "tailnet/tags.txt", "scripts/bundle-tailnet.sh",
+                     "scripts/check-tailnet.sh", "scripts/tailnet-env.sh"):
+            with self.subTest(path=path):
+                self.assertEqual(ci_changes.job_names(ci_changes.select([path], fake_graph)), ["common-tailnet"])
+        self.assertTrue(ci_changes.everything(fake_graph)["tailnet"])
+
     def test_web_packaging_changes_select_the_bundle_smoke(self):
         for path in (
             "scripts/bundle-macos.sh",

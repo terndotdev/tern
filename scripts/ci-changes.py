@@ -21,6 +21,7 @@ It prints, as GitHub Actions takes outputs:
 
   lint, bridge, web      true or false: whether common-lint, common-bridge, and
                          common-web with common-web-browser run
+  tailnet                true or false: whether common-tailnet runs
   wasm                   true or false: whether common-wasm runs, which it does
                          when a crate in BROWSER is affected, as by every crate
                          under it
@@ -73,6 +74,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LINT = "lint"
 BRIDGE = "bridge"
 WEB = "web"
+# The Go helper that joins a tailnet.
+TAILNET = "tailnet"
 # The build of the crates in BROWSER and those under them for a browser.
 WASM = "wasm"
 # tern-server's tests that need Node (docs/ci.md, "Tests that need Node").
@@ -86,7 +89,7 @@ EVERY = "every"
 # The macOS job on a pull request too. `ci.yml` skips macos on `merge_group`
 # and runs it post-merge on pushes to `main`.
 MACOS = "macos"
-EVERY_CRATE = (LINT, BRIDGE, WEB, WASM, NODE, EVERY)
+EVERY_CRATE = (LINT, BRIDGE, WEB, TAILNET, WASM, NODE, EVERY)
 EVERYTHING = (*EVERY_CRATE, MACOS)
 
 # The crate whose tests need Node and whose smoke run common-bridge makes.
@@ -161,6 +164,16 @@ RULES = [
     (
         ("scripts/bundle-bridge.sh", "scripts/check-bridge.sh", "scripts/smoke-server.mjs"),
         (BRIDGE,),
+    ),
+    # The Go helper, and how it is built and checked. No crate reads any of it.
+    (
+        (
+            "tailnet/*",
+            "scripts/bundle-tailnet.sh",
+            "scripts/check-tailnet.sh",
+            "scripts/tailnet-env.sh",
+        ),
+        (TAILNET,),
     ),
     # How the browser's build is tested, and made for the page that no release carries.
     (
@@ -383,6 +396,7 @@ def resolve(needs, changed, graph):
     return {
         "lint": LINT in needs,
         "web": WEB in needs,
+        "tailnet": TAILNET in needs,
         "wasm": WASM in needs or any(name in crates for name in BROWSER),
         "bridge": BRIDGE in needs or SERVER in crates,
         "node": NODE in needs or SERVER in crates,
@@ -423,6 +437,7 @@ def outputs(selection, crates):
     return [
         ("lint", flag(selection["lint"])),
         ("web", flag(selection["web"])),
+        ("tailnet", flag(selection["tailnet"])),
         ("wasm", flag(selection["wasm"])),
         ("bridge", flag(selection["bridge"])),
         ("macos", flag(selection["macos"])),
@@ -446,6 +461,7 @@ def job_names(selection):
         ("common-bridge", selection["bridge"]),
         ("common-web", selection["web"]),
         ("common-web-browser", selection["web"]),
+        ("common-tailnet", selection["tailnet"]),
         ("common-wasm", selection["wasm"]),
         ("linux-client-clippy", client),
         ("linux-client-test", client),
