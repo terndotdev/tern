@@ -190,3 +190,50 @@ fn by_now_in_scratch(cx: &mut TestAppContext) {
     });
     assert_eq!(has(cx), of(ASKED, "four", None));
 }
+
+/// The menus and the settings have them from the same place.
+#[test]
+fn the_settings_are_of_the_server_that_the_window_comes_to() {
+    test_support::run_in_scratch(&format!("{}::comes_to_in_scratch", module_path!()));
+}
+
+#[gpui_kit::test]
+#[ignore = "run by its parent in a private home"]
+fn comes_to_in_scratch(cx: &mut TestAppContext) {
+    let (workspace, cx) = open_window(cx);
+    let (home, other) = (ServerKey(SERVER.into()), ServerKey(ASKED.into()));
+    let of_settings = workspace.read_with(cx, |this, _| this.stage.pages.given.clone());
+    let config = |limit: u32| -> ServerConfig {
+        let settings = json!({ "workflowAgentLimit": limit });
+        serde_json::from_value(json!({ "providers": [], "settings": settings })).unwrap()
+    };
+    let limit = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| of_settings.read(cx).settings()?.workflow_agent_limit)
+    };
+    workspace.update(cx, |this, cx| {
+        let (backend, _) = Backend::record_requests();
+        this.add_server(&other, backend, Shell::default(), cx);
+        this.receive(&home, Event::Config(config(1)), cx);
+        this.receive(&other, Event::Config(config(2)), cx);
+    });
+    assert_eq!(limit(cx), Some(1));
+    workspace.update(cx, |this, cx| this.switch_to(&other, cx));
+    assert_eq!(limit(cx), Some(2));
+
+    // Paired again, it has those of before until it sends its own.
+    let pair_again = |cx: &mut VisualTestContext| {
+        workspace.update(cx, |this, cx| {
+            let (backend, _) = Backend::record_requests();
+            let started = Ok((backend, tokio::sync::mpsc::unbounded_channel()));
+            this.finish_start(other.clone(), "again".into(), started, cx);
+        });
+    };
+    pair_again(cx);
+    assert_eq!(limit(cx), Some(2));
+
+    // Another one comes as the one on screen goes, and none as the last goes.
+    workspace.update(cx, |this, cx| this.drop_server(&other, cx));
+    assert_eq!(limit(cx), Some(1));
+    workspace.update(cx, |this, cx| this.drop_server(&home, cx));
+    assert_eq!(limit(cx), None);
+}
