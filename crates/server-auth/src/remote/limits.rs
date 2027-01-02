@@ -154,15 +154,22 @@ struct State {
 pub struct Limits(Mutex<State>);
 
 /// The address attempts are counted by. A person's IPv6 network is a /64, so one visitor has
-/// all of its addresses.
+/// all of its addresses. In a tailnet all devices share one, and each has an address of its own.
+/// The helper in front of the listener counts connections the same way (`tailnet/internal/caps`).
 fn counted(source: IpAddr) -> IpAddr {
     match source.to_canonical() {
-        IpAddr::V6(address) => {
+        IpAddr::V6(address) if !of_a_tailnet(address) => {
             let [a, b, c, d, ..] = address.segments();
             Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0).into()
         }
         address => address,
     }
+}
+
+/// Whether `address` is of `fd7a:115c:a1e0::/48`, which Tailscale gives the devices of its
+/// tailnets. Nobody on the public internet has such an address.
+fn of_a_tailnet(address: Ipv6Addr) -> bool {
+    address.segments().starts_with(&[0xfd7a, 0x115c, 0xa1e0])
 }
 
 impl State {
@@ -345,6 +352,23 @@ mod tests {
             limits.pairing_failed(address("203.0.113.7"), NOW);
         }
         assert!(limits.pair(address("::ffff:203.0.113.7"), NOW).is_err());
+    }
+
+    /// One phone that guessed codes kept every other device of the tailnet from pairing.
+    #[test]
+    fn each_device_of_a_tailnet_is_a_visitor_of_its_own() {
+        let limits = Limits::default();
+        let guessing = address("fd7a:115c:a1e0::1");
+        for _ in 0..FREE_PAIRING_FAILURES {
+            limits.pairing_failed(guessing, NOW);
+        }
+        assert!(limits.pair(guessing, NOW).is_err());
+        assert_eq!(limits.pair(address("fd7a:115c:a1e0::2"), NOW), Ok(()));
+        // The network beside Tailscale's is anyone's.
+        for host in 0..FREE_PAIRING_FAILURES {
+            limits.pairing_failed(address(&format!("fd7a:115c:a1e1::{host:x}")), NOW);
+        }
+        assert!(limits.pair(address("fd7a:115c:a1e1::ffff"), NOW).is_err());
     }
 
     #[test]

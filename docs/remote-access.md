@@ -326,7 +326,7 @@ Each line, in either direction, is one JSON object. Either side ignores a field 
 - **Only `url` holds a page.** The server never logs it. The text in `error` has links taken out, so it may be logged.
 - **Standard error** has nothing but what Go writes when the program breaks.
 - **Each connection to the remote listener** begins with a [PROXY protocol][proxy-protocol] header, version 2, that names the visitor and carries the secret in a field of type `0xE0`. `tailnet/testdata/proxy-headers.json` has examples, for the tests of both sides. Everything after the header is the visitor's own.
-- **Connections:** 16 for each visitor, 128 for the tailnet and 128 through Funnel. A visitor is an IPv4 address or an IPv6 network (/64). Devices of a tailnet share one such network, so there each address counts by itself. The server's own limits (`crates/server-auth/src/remote/limits.rs`) have to do the same (#1997).
+- **Connections:** 16 for each visitor, 128 for the tailnet and 128 through Funnel. A visitor is an IPv4 address or an IPv6 network (/64). Devices of a tailnet share one such network, so there each address counts by itself. The server's own limits count the same way (`crates/server-auth/src/remote/limits.rs`).
 
 ### Building and shipping it
 

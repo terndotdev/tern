@@ -126,7 +126,7 @@ tern reaches a server over TLS, at an `https://` or `wss://` address. Plain `htt
 
   `--scope` grants exactly the scopes it names instead, for a client on this computer.
 - **Other sites.** A request whose `Origin` is not the server's own `https://` address is refused with 403. Apps send no `Origin`. Assets are left out of this: the signed address is their credential, and an agent's page runs with an origin of its own.
-- **Limits** (`crates/server-auth/src/remote/limits.rs`). They count by the client's address, an IPv6 one by its /64.
+- **Limits** (`crates/server-auth/src/remote/limits.rs`). They count by the client's address, an IPv6 one by its /64. Devices of a tailnet share one /64, so there (`fd7a:115c:a1e0::/48`) each address counts by itself.
   - Pairing: 10 attempts at once and 10 more a minute. After 5 wrong codes in a row the address waits 30 seconds, and twice as long after each further one, up to an hour. While it waits its codes are not looked at. All addresses together may try 120 codes at once and 120 more a minute.
   - Credentials: a device with a good one is never kept out by what others at its address tried. After 20 refused in a row, the address is told to wait.
   - Tickets: 120 at once and 120 more a minute.
