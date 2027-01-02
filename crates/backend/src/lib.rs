@@ -25,9 +25,9 @@ use jiff::Timestamp;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tern_core::activity::{self, Presence};
-use tern_core::command::{Attempt, NotSent, Refused};
+use tern_core::command::{Attempt, Refused};
 use tern_core::outgoing::{Outgoing, context_records};
-pub use tern_core::server_events::{ConnectionStatus, CoordinationEvent, WorkflowEvent};
+pub use tern_core::server_events::{ConnectionStatus, CoordinationEvent, Event, WorkflowEvent};
 use tern_core::transport::{self, ReachError};
 use tern_core::{ConnectError, Connection, Endpoint, RpcError, Subscription, Unique};
 use tern_protocol::activity::REPORT_CLIENT_ACTIVITY;
@@ -41,7 +41,7 @@ use tern_protocol::command::{
 };
 use tern_protocol::diff::{GET_TURN_DIFF, GetTurnDiffInput, TurnDiff};
 use tern_protocol::git::{ActionProgressEvent, GIT_RUN_STACKED_ACTION, RunStackedActionInput};
-use tern_protocol::ids::{CommandId, MessageId, ThreadId, TurnItemId, WorkflowRunId};
+use tern_protocol::ids::{ThreadId, TurnItemId, WorkflowRunId};
 use tern_protocol::mcp::{
     MCP_SIGN_IN_COMPLETE, MCP_SIGN_IN_START, McpSignInCompleteInput, McpSignInCompleteResult,
     McpSignInStartInput, McpSignInStartResult,
@@ -63,12 +63,10 @@ use tern_protocol::pull_request::{
     PullRequestRef, PullRequestRefInput, ResolvePullRequestResult, ResolvedPullRequest,
 };
 use tern_protocol::scheduled_task::{SUBSCRIBE_SCHEDULED_TASKS, ScheduledTaskList};
-use tern_protocol::search::{
-    SEARCH_THREADS, SearchThreadsInput, SearchThreadsResult, ThreadSearchMatch,
-};
+use tern_protocol::search::{SEARCH_THREADS, SearchThreadsInput, SearchThreadsResult};
 use tern_protocol::server::{
-    ConfigStreamEvent, SUBSCRIBE_SERVER_CONFIG, ServerConfig, ServerProvider, ServerSettings,
-    SettingsPatch, UPDATE_SETTINGS, UpdateSettingsInput,
+    ConfigStreamEvent, SUBSCRIBE_SERVER_CONFIG, ServerConfig, ServerSettings, SettingsPatch,
+    UPDATE_SETTINGS, UpdateSettingsInput,
 };
 use tern_protocol::shell::{SUBSCRIBE_SHELL, ShellStreamItem, SubscribeShellInput};
 use tern_protocol::thread::{
@@ -76,7 +74,7 @@ use tern_protocol::thread::{
     ORCHESTRATION_PROTOCOL_HEADER, PromptSuggestion, SUBSCRIBE_COMMAND_OUTPUT,
     SUBSCRIBE_PROMPT_SUGGESTION, SUBSCRIBE_THREAD, SubscribeCommandOutputInput,
     SubscribePromptSuggestionInput, SubscribeThreadInput, THREAD_HISTORY_PATH, ThreadHistoryPage,
-    ThreadStreamItem, TurnItem,
+    ThreadStreamItem,
 };
 use tern_protocol::usage_limits::{
     CHECK_CLAUDE_ACCOUNT, CONSUME_RESET_CREDIT, CheckClaudeAccountInput, CheckedClaudeAccount,
@@ -116,133 +114,6 @@ const ATTACHMENT_LIMIT: u64 = 26 * 1024 * 1024;
 /// The largest media file read from the server for the image viewer, so a
 /// huge one cannot fill memory.
 const MEDIA_LIMIT: u64 = 64 * 1024 * 1024;
-
-#[derive(Debug)]
-pub enum Event {
-    Status(ConnectionStatus),
-    Shell(ShellStreamItem),
-    /// An item of the open thread's stream. Items of a thread the UI has since
-    /// left can still be on their way, so each names its thread.
-    Thread(ThreadId, ThreadStreamItem),
-    /// The open thread's stream ended, with the reason, while the connection
-    /// itself is still up.
-    ThreadClosed(ThreadId, String),
-    /// The server refused a request that was not a message, with what it was
-    /// meant to do, for which thread, and the reason.
-    CommandFailed(Refused, String),
-    /// The server took this command, as the shell's change with this
-    /// sequence, which can come before this or after it. One it refused comes
-    /// as [`Event::CommandFailed`], or a message as [`Event::SendFailed`].
-    CommandTaken(CommandId, u64),
-    /// A message was not sent to its thread, or to the one it starts, with
-    /// the reason.
-    SendFailed(MessageId, ThreadId, NotSent),
-    /// The server started this thread.
-    Launched(ThreadId),
-    /// What the server can run, sent first on each connection.
-    Config(ServerConfig),
-    /// The server's providers, as it checked them again, with their usage
-    /// limits.
-    Providers(Vec<ServerProvider>),
-    /// A refresh of the usage limits ended, or why it failed. The limits
-    /// themselves arrive as [`Event::Providers`].
-    LimitsRefreshed(Result<(), String>),
-    /// A check of the providers ended, or why it failed. What it found
-    /// arrives as [`Event::Providers`].
-    ProvidersRefreshed(Result<(), String>),
-    /// What redeeming a reset credit did, or why it failed.
-    ResetCreditUsed(Result<ConsumeResetCreditResult, String>),
-    /// The server's settings after tern changed them.
-    Settings(ServerSettings),
-    /// Where a provider instance's sign-in through the server is, each
-    /// time it changes.
-    ProviderAuth(String, AuthState),
-    /// Where the server's install of a provider instance's runtime is, each
-    /// time it changes.
-    ProviderInstall(String, InstallState),
-    /// The provider's guess at the next prompt for a thread, or `None` when
-    /// it has none.
-    PromptSuggestion(ThreadId, Option<PromptSuggestion>),
-    /// A turn item fetched whole, with the bodies the stream leaves out.
-    TurnItem(ThreadId, Box<TurnItem>),
-    /// A file the server read, with the line the link named, or why it could
-    /// not.
-    FileRead {
-        /// The folder it was read from.
-        cwd: String,
-        path: String,
-        line: Option<u32>,
-        result: Result<ReadFileResult, ReadFileError>,
-    },
-    /// What the server found for a message search, with the query it ran.
-    /// A search that failed finds nothing.
-    SearchResults(String, Vec<ThreadSearchMatch>),
-    /// Output of a running command.
-    CommandOutput(ThreadId, TurnItemId, CommandOutputFrame),
-    /// The files of a folder that match a query, or why the search failed.
-    Entries {
-        cwd: String,
-        query: String,
-        result: Result<SearchEntriesResult, String>,
-    },
-    /// The lines of the files that match a text search, by the ticket it
-    /// was sent with, or why the search failed.
-    ContentsFound {
-        ticket: Unique,
-        result: Result<SearchContentsResult, RpcError>,
-    },
-    /// What a thread's runs changed between two turn counts, or why it did
-    /// not load.
-    TurnDiff {
-        thread: ThreadId,
-        range: (u64, u64),
-        result: Result<TurnDiff, String>,
-    },
-    /// A folder's repository state, or why it could not be read.
-    GitStatus {
-        request: u64,
-        cwd: String,
-        local_only: bool,
-        result: Result<VcsStatus, String>,
-    },
-    /// A step of a running Git action.
-    GitProgress(ActionProgressEvent),
-    /// A Git action's stream ended, with why it failed when the server
-    /// refused it rather than reporting the failure as progress.
-    GitActionEnded {
-        action_id: String,
-        error: Option<String>,
-    },
-    /// The branch checked out after a switch or a new branch, or why it
-    /// failed. A switch the server does not name a branch for gives `None`.
-    CheckedOut(Result<Option<String>, String>),
-    /// The page of a thread's conversation before a cursor, or why it did not
-    /// load.
-    OlderPage {
-        thread: ThreadId,
-        cursor: String,
-        result: Result<ThreadHistoryPage, String>,
-    },
-    /// The bytes of a stored attachment, such as an image a message carries,
-    /// by its id, or why they did not load.
-    AttachmentBytes(String, Result<Vec<u8>, String>),
-    /// The bytes of a media file anywhere on the server's machine, by its
-    /// path, or why they did not load.
-    MediaBytes(String, Result<Vec<u8>, String>),
-    /// Where the browser reads a media file anywhere on the server's
-    /// machine, by its path: a signed URL that needs no token, or why the
-    /// server would not sign one.
-    MediaUrl(String, Result<String, String>),
-    /// The server's scheduled tasks, whole, each time they change.
-    ScheduledTasks(ScheduledTaskList),
-    /// The server refused or ended the scheduled task stream, as one
-    /// without scheduled tasks does.
-    ScheduledTasksUnavailable,
-    /// The server's workflow runs, the one the UI has open, or its definitions.
-    Workflows(WorkflowEvent),
-    /// The threads agents started, or what changed in them.
-    Coordination(CoordinationEvent),
-}
 
 /// What a backend made with [`Backend::record_requests`] was asked.
 #[cfg(feature = "testing")]
@@ -1580,22 +1451,19 @@ async fn session(
             },
             Some(work) = followed.next() => work(features, &connection, endpoint),
             Some(event) = next_config(&mut config) => match event {
-                Ok(ConfigStreamEvent::Snapshot { config }) => {
-                    live.send_replace(Some(live::Advertised {
-                        id: id.clone(),
-                        environment: config.environment.clone(),
-                    }));
-                    workflows.start(&connection, &config, workflow_run.as_ref());
-                    coordination.start(&connection, &config);
-                    let _ = events.send(Event::Config(*config));
+                Ok(item) => {
+                    if let ConfigStreamEvent::Snapshot { config } = &item {
+                        live.send_replace(Some(live::Advertised {
+                            id: id.clone(),
+                            environment: config.environment.clone(),
+                        }));
+                        workflows.start(&connection, config, workflow_run.as_ref());
+                        coordination.start(&connection, config);
+                    }
+                    if let Some(event) = Event::of_config(item) {
+                        let _ = events.send(event);
+                    }
                 }
-                Ok(ConfigStreamEvent::ProviderStatuses { payload }) => {
-                    let _ = events.send(Event::Providers(payload.providers));
-                }
-                Ok(ConfigStreamEvent::SettingsUpdated { payload }) => {
-                    let _ = events.send(Event::Settings(payload.settings));
-                }
-                Ok(ConfigStreamEvent::Other) => {}
                 Err(RpcError::Decode(error)) => eprintln!("skipped a config item: {error}"),
                 // The rest of the session does not depend on it.
                 Err(error) => {
