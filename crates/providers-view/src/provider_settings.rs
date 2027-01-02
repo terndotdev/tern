@@ -243,39 +243,25 @@ impl ProvidersView {
         }
     }
 
-    /// Saves `path` as the service's binary, or automatic for `None` or an
-    /// empty one, unless it is saved already.
+    /// [`save_path_on`] of the server on screen.
     fn save_path(&mut self, service: Service, path: Option<String>, cx: &mut Context<Self>) {
-        let Some(state) = self.shown(cx) else {
-            return;
-        };
-        let Some(instance) = card_instance(&state, service) else {
-            return;
-        };
-        let path = path
-            .map(|path| path.trim().to_owned())
-            .filter(|path| !path.is_empty());
-        if path == saved_path(&state, service) {
-            return;
+        if let Some(state) = self.shown(cx) {
+            save_path_on(&state, service, path, cx);
         }
-        let saved = state.saved.get(&instance);
-        let value = settings::with_binary_path(
-            saved,
-            &driver_of(&state, &instance, service),
-            path.as_deref(),
-        );
-        save(&state.asks, &instance, value, cx);
     }
 
-    /// Lets the user pick the service's binary, and saves it.
+    /// Lets the user pick the service's binary, and saves it on the server that is on screen
+    /// as the dialog opens.
     fn choose_path(&mut self, service: Service, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(opened) = self.shown(cx) else {
+            return;
+        };
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some((pt(cx).choose_binary)(name(service)).into()),
         });
-        let field = self.paths[slot(service)].clone();
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else {
                 return;
@@ -285,11 +271,28 @@ impl ProvidersView {
             };
             let path = path.to_string_lossy().into_owned();
             let _ = this.update_in(cx, |this, window, cx| {
-                field.update(cx, |input, cx| input.set_value(path.clone(), window, cx));
-                this.save_path(service, Some(path), cx);
+                this.take_path(opened, service, path, window, cx);
             });
         })
         .detach();
+    }
+
+    /// Takes the binary that was picked in a dialog on the server of `opened`.
+    fn take_path(
+        &mut self,
+        opened: ProvidersState,
+        service: Service,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let now = self.shown(cx).filter(|now| now.origin == opened.origin);
+        // The field is that of the server on screen.
+        if now.is_some() {
+            let field = &self.paths[slot(service)];
+            field.update(cx, |input, cx| input.set_value(path.clone(), window, cx));
+        }
+        save_path_on(&now.unwrap_or(opened), service, Some(path), cx);
     }
 
     /// Sends a setup step for an instance and shows why it failed, if it
@@ -2235,6 +2238,27 @@ impl Render for AccountPicker {
                     })),
             )
     }
+}
+
+/// Saves `path` as the service's binary on the server of `state`, or automatic for `None`
+/// or an empty one, unless it is saved already.
+fn save_path_on(state: &ProvidersState, service: Service, path: Option<String>, cx: &mut App) {
+    let Some(instance) = card_instance(state, service) else {
+        return;
+    };
+    let path = path
+        .map(|path| path.trim().to_owned())
+        .filter(|path| !path.is_empty());
+    if path == saved_path(state, service) {
+        return;
+    }
+    let saved = state.saved.get(&instance);
+    let value = settings::with_binary_path(
+        saved,
+        &driver_of(state, &instance, service),
+        path.as_deref(),
+    );
+    save(&state.asks, &instance, value, cx);
 }
 
 /// Saves one provider instance's settings, whole, on the server that `asks` is of.

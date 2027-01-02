@@ -1114,3 +1114,61 @@ fn a_terminal_action_expires_when_the_server_or_configured_cli_changes(cx: &mut 
         }
     });
 }
+
+#[gpui_kit::test]
+fn a_picked_binary_is_saved_on_the_server_its_dialog_opened_on(cx: &mut TestAppContext) {
+    /// What was saved, with the server it was saved on.
+    struct Saved(RefCell<Vec<(&'static str, serde_json::Value)>>);
+    impl Global for Saved {}
+
+    let content = init(cx);
+    cx.update(|cx| cx.set_global(Saved(RefCell::default())));
+    let shown = |origin: &'static str| ProvidersState {
+        origin: origin.into(),
+        connected: true,
+        providers: Some(Vec::new()),
+        saved: [(
+            "codex".to_owned(),
+            serde_json::json!({ "driver": "codex", "displayName": origin }),
+        )]
+        .into_iter()
+        .collect(),
+        asks: Sends::heard_by(move |ask, cx| {
+            let ServerAsk::SaveInstance { settings, .. } = ask else {
+                panic!("nothing else is asked");
+            };
+            cx.global::<Saved>().0.borrow_mut().push((origin, settings));
+        }),
+        ..Default::default()
+    };
+    let show = |origin, cx: &mut App| {
+        content.update(cx, |content, cx| {
+            content.show_providers(Some(shown(origin)), cx);
+        });
+    };
+    let (view, cx) =
+        cx.add_window_view(|window, cx| ProvidersView::new(content.clone(), minutes, window, cx));
+    for (then, field) in [("two", ""), ("one", "picked")] {
+        cx.update(|window, cx| {
+            show("one", cx);
+            view.update(cx, |view, cx| {
+                view.choose_path(Service::Codex, window, cx);
+            });
+        });
+        cx.update(|_, cx| show(then, cx));
+        cx.simulate_path_prompt_response(|_| Some(vec!["picked".into()]));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let saved = cx.global::<Saved>().0.take();
+            let [(origin, settings)] = &saved[..] else {
+                panic!("it is saved once: {saved:?}");
+            };
+            assert_eq!(*origin, "one");
+            assert_eq!(settings["displayName"], "one");
+            assert_eq!(settings["config"]["binaryPath"], "picked");
+            // The field is that of the server on screen.
+            let typed = &view.read(cx).paths[super::slot(Service::Codex)];
+            assert_eq!(typed.read(cx).value(), field);
+        });
+    }
+}
